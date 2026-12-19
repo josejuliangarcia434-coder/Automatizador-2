@@ -192,6 +192,7 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
   const [adSource, setAdSource] = useState<string>(adPods[0]?.id || '');
   const [adCount, setAdCount] = useState<number>(4);
   const [adMode, setAdMode] = useState<AdWindowPlacementMode>('single_spot_rotate');
+  const [spotsPerBreak, setSpotsPerBreak] = useState<number>(2);
 
   const [importCategory, setImportCategory] = useState<string>('Películas');
   const [busyImportTag, setBusyImportTag] = useState<string | null>(null);
@@ -728,6 +729,7 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
         adPod: resolvedAdPod,
         adCount,
         adMode,
+        spotsPerBreak: adMode === 'full_pod' && spotsPerBreak > 0 ? spotsPerBreak : undefined,
         allMediaItems: mediaItems,
         existingDay: todayDay,
         preservePastBlocks: preservePast,
@@ -819,6 +821,7 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
         adPod: resolvedAdPod,
         adCount,
         adMode,
+        spotsPerBreak: adMode === 'full_pod' && spotsPerBreak > 0 ? spotsPerBreak : undefined,
         allMediaItems: mediaItems,
       });
 
@@ -1889,7 +1892,7 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
 
           {/* 3. Optional Ads (shared across both modes) */}
           <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-            <div className="sm:col-span-5 space-y-1">
+            <div className="sm:col-span-4 space-y-1">
               <label className="text-[11px] text-slate-400 block">
                 3. Publicidad automática (opcional)
               </label>
@@ -1917,8 +1920,8 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
                 ))}
               </select>
             </div>
-            <div className="sm:col-span-3 space-y-1">
-              <label className="text-[11px] text-slate-400 block">Cantidad en el día</label>
+            <div className="sm:col-span-2 space-y-1">
+              <label className="text-[11px] text-slate-400 block">Cortes/día</label>
               <input
                 type="number"
                 min={0}
@@ -1928,7 +1931,7 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-white text-center"
               />
             </div>
-            <div className="sm:col-span-4 space-y-1">
+            <div className="sm:col-span-3 space-y-1">
               <label className="text-[11px] text-slate-400 block">Modo</label>
               <select
                 value={adMode}
@@ -1936,8 +1939,22 @@ export const InstantDayModal: React.FC<InstantDayModalProps> = ({
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="single_spot_rotate">1 spot rotativo por corte</option>
-                <option value="full_pod">Tanda completa</option>
+                <option value="full_pod">Varios spots / Tanda</option>
               </select>
+            </div>
+            <div className="sm:col-span-3 space-y-1">
+              <label className="text-[11px] text-slate-400 block">
+                Spots/corte <span className="text-slate-500">(0 = todos)</span>
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={30}
+                disabled={adMode === 'single_spot_rotate'}
+                value={adMode === 'single_spot_rotate' ? 1 : spotsPerBreak}
+                onChange={(e) => setSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full bg-[#111827] border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 font-mono text-white text-center"
+              />
             </div>
           </div>
 

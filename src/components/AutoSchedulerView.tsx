@@ -192,6 +192,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [smartCustomSlots, setSmartCustomSlots] = useState<SmartCustomSlotInput[]>([]);
   const [smartAdPodId, setSmartAdPodId] = useState<string>(adPods[0]?.id || '');
   const [smartAdIntervalMin, setSmartAdIntervalMin] = useState<number>(15);
+  const [smartSpotsPerBreak, setSmartSpotsPerBreak] = useState<number>(2);
   const [smartAdMode, setSmartAdMode] = useState<'windows' | 'interval'>('windows');
   const [smartAdWindows, setSmartAdWindows] = useState<AdWindowRule[]>([
     {
@@ -232,6 +233,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [slotWithAds, setSlotWithAds] = useState(false);
   const [slotAdPod, setSlotAdPod] = useState(adPods[0]?.id || '');
   const [slotAdInterval, setSlotAdInterval] = useState(20);
+  const [slotSpotsPerBreak, setSlotSpotsPerBreak] = useState(2);
   const [slotError, setSlotError] = useState<string | null>(null);
 
   // Drag-and-drop catalog & row reorder state for Weekly / Monthly templates
@@ -250,6 +252,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [winCount, setWinCount] = useState(4);
   const [winAdPodId, setWinAdPodId] = useState(adPods[0]?.id || '');
   const [winMode, setWinMode] = useState<AdWindowPlacementMode>('single_spot_rotate');
+  const [winSpotsPerBreak, setWinSpotsPerBreak] = useState(2);
   const [winError, setWinError] = useState<string | null>(null);
 
   const selectedTpl = useMemo(
@@ -642,11 +645,19 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         smartAdMode === 'windows' && resolvedAdPodId
           ? smartAdWindows
               .filter((w) => w.count > 0 && w.startTime && w.endTime)
-              .map((w) => ({
-                ...w,
-                id: generateId('win'),
-                adPodId: resolvedAdPodId,
-              }))
+              .map((w) => {
+                const resolvedMode: AdWindowPlacementMode =
+                  smartSpotsPerBreak === 1 ? 'single_spot_rotate' : 'full_pod';
+                return {
+                  ...w,
+                  id: generateId('win'),
+                  adPodId: resolvedAdPodId,
+                  mode: resolvedMode,
+                  ...(resolvedMode === 'full_pod' && smartSpotsPerBreak > 0
+                    ? { spotsPerBreak: smartSpotsPerBreak }
+                    : {}),
+                };
+              })
           : [];
 
       const shouldUpdateExisting = smartSaveMode === 'update' && Boolean(selectedTpl);
@@ -673,6 +684,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         fillerPlaylistId: resolvedFillerId,
         adPodId: resolvedAdPodId,
         adIntervalMin: smartAdIntervalMin,
+        spotsPerBreak: smartSpotsPerBreak > 0 ? smartSpotsPerBreak : undefined,
         smartAdWindows: resolvedWindows,
         customSlots: smartCustomSlots.filter((c) => c.refId && c.startTime),
       });
@@ -872,6 +884,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     setSlotWithAds(slot.adBreakIntervalMin > 0 || Boolean(slot.adPodId));
     setSlotAdPod(slot.adPodId || adPods[0]?.id || '');
     setSlotAdInterval(slot.adBreakIntervalMin > 0 ? slot.adBreakIntervalMin : 15);
+    setSlotSpotsPerBreak(slot.spotsPerBreak ?? 0);
     setSlotError(null);
   };
 
@@ -919,6 +932,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
 
     const effectivePodId = slotWithAds ? slotAdPod || adPods[0]?.id || '' : '';
     const effectiveInterval = slotWithAds ? Math.max(5, slotAdInterval || 15) : 0;
+    const effectiveSpots = slotWithAds && slotSpotsPerBreak > 0 ? slotSpotsPerBreak : undefined;
 
     const payload: TemplateSlot = {
       id: editingSlotId || generateId('sl'),
@@ -929,6 +943,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       refId: slotRefId,
       adPodId: effectivePodId,
       adBreakIntervalMin: effectiveInterval,
+      ...(effectiveSpots ? { spotsPerBreak: effectiveSpots } : {}),
     };
 
     const nextSlots = editingSlotId
@@ -950,12 +965,14 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       return;
     }
     const fallbackPod = slot.adPodId || slotAdPod || adPods[0]?.id || '';
+    const fallbackSpots = !currentlyWithAds && slotSpotsPerBreak > 0 ? slotSpotsPerBreak : undefined;
     const updatedSlots = selectedTpl.slots.map((s) =>
       s.id === slot.id
         ? {
             ...s,
             adPodId: currentlyWithAds ? '' : fallbackPod,
             adBreakIntervalMin: currentlyWithAds ? 0 : Math.max(5, slotAdInterval || 15),
+            spotsPerBreak: currentlyWithAds ? undefined : (s.spotsPerBreak ?? fallbackSpots),
           }
         : s
     );
@@ -1114,6 +1131,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     setWinCount(w.count);
     setWinAdPodId(w.adPodId || adPods[0]?.id || '');
     setWinMode(w.mode);
+    setWinSpotsPerBreak(w.spotsPerBreak ?? 0);
     setWinError(null);
   };
 
@@ -1142,6 +1160,9 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       count: Math.max(1, Math.min(24, winCount)),
       adPodId: targetPod,
       mode: winMode,
+      ...(winMode === 'full_pod' && winSpotsPerBreak > 0
+        ? { spotsPerBreak: winSpotsPerBreak }
+        : {}),
     };
     const nextWindows = editingWinId
       ? (selectedTpl.adWindows || []).map((w) => (w.id === editingWinId ? rule : w))
@@ -1715,18 +1736,50 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     <Plus className="w-3 h-3" />
                     Agregar tramo horario
                   </button>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70">
+                    <label className="text-[11px] text-slate-400">
+                      Spots por corte <span className="text-slate-500">(1 = rotativo · 0 = todos)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={smartSpotsPerBreak}
+                      onChange={(e) =>
+                        setSmartSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="w-16 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-center"
+                    />
+                  </div>
                 </div>
               ) : (
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[11px] text-slate-400">Insertar tanda cada (min)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={smartAdIntervalMin}
-                    onChange={(e) => setSmartAdIntervalMin(Number(e.target.value) || 0)}
-                    className="w-20 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] text-slate-400">Insertar corte cada (min)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={smartAdIntervalMin}
+                      onChange={(e) => setSmartAdIntervalMin(Number(e.target.value) || 0)}
+                      className="w-20 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-center"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] text-slate-400">
+                      Spots por corte <span className="text-slate-500">(0 = toda la tanda)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={smartSpotsPerBreak}
+                      onChange={(e) =>
+                        setSmartSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
+                      }
+                      className="w-20 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-center"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -2569,6 +2622,22 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                           />
                           <span>min</span>
                         </div>
+                        <div
+                          className="flex items-center gap-1 text-[11px] text-slate-400"
+                          title="Cantidad de spots rotativos por cada corte (0 = toda la tanda)"
+                        >
+                          <span>Spots/corte</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={30}
+                            value={slotSpotsPerBreak}
+                            onChange={(e) =>
+                              setSlotSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
+                            }
+                            className="w-14 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center"
+                          />
+                        </div>
                       </div>
                     ))}
 
@@ -2953,15 +3022,15 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-white"
                   />
                 </div>
-                <div className="sm:col-span-2 space-y-1">
-                  <label className="text-[11px] text-slate-400 block">Cantidad</label>
+                <div className="sm:col-span-1 space-y-1">
+                  <label className="text-[11px] text-slate-400 block">Cortes</label>
                   <input
                     type="number"
                     min={1}
                     max={24}
                     value={winCount}
                     onChange={(e) => setWinCount(Number(e.target.value) || 1)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-white text-center"
+                    className="w-full bg-[#111827] border border-slate-700 rounded px-1.5 py-1.5 text-xs font-mono text-white text-center"
                   />
                 </div>
                 <div className="sm:col-span-2 space-y-1">
@@ -2987,8 +3056,28 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
                   >
                     <option value="single_spot_rotate">1 spot rotativo</option>
-                    <option value="full_pod">Tanda completa</option>
+                    <option value="full_pod">Varios spots / Tanda</option>
                   </select>
+                </div>
+                <div className="sm:col-span-1 space-y-1">
+                  <label
+                    className="text-[11px] text-slate-400 block truncate"
+                    title="Cantidad de spots por corte (0 = todos)"
+                  >
+                    Spots
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={30}
+                    disabled={winMode === 'single_spot_rotate'}
+                    value={winMode === 'single_spot_rotate' ? 1 : winSpotsPerBreak}
+                    onChange={(e) =>
+                      setWinSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
+                    }
+                    title="0 = toda la tanda"
+                    className="w-full bg-[#111827] border border-slate-700 disabled:opacity-50 rounded px-1.5 py-1.5 text-xs font-mono text-white text-center"
+                  />
                 </div>
                 <div className="col-span-2 sm:col-span-2">
                   <button
@@ -3031,12 +3120,14 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                               {w.startTime} – {w.endTime}
                             </span>
                             <span className="text-white font-medium">
-                              {w.count} {w.count === 1 ? 'publicidad' : 'publicidades'}
+                              {w.count} {w.count === 1 ? 'corte' : 'cortes'}
                             </span>
                             <span className="text-slate-400">
                               {w.mode === 'single_spot_rotate'
                                 ? '1 spot rotativo por corte'
-                                : 'Tanda completa'}
+                                : w.spotsPerBreak && w.spotsPerBreak > 0
+                                  ? `${w.spotsPerBreak} spots rotativos por corte`
+                                  : 'Tanda completa'}
                             </span>
                             <span className="text-slate-400">· {podName}</span>
                           </div>

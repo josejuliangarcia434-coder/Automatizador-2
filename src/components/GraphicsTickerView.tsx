@@ -1283,7 +1283,7 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
                   Movimiento en vMix (.xaml)
                 </label>
                 <select
-                  value={config.tickerMotionMode || 'scroll'}
+                  value={config.tickerMotionMode || 'step'}
                   onChange={(e) =>
                     update({
                       tickerMotionMode: e.target.value as 'scroll' | 'step' | 'rotate',
@@ -1291,15 +1291,15 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
                   }
                   className="w-full bg-[#0B0F17] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white"
                 >
-                  <option value="scroll">Marquesina continua (XAML animado)</option>
-                  <option value="step">Paso a paso desde CanalFlow (siempre mueve)</option>
+                  <option value="step">Paso a paso desde CanalFlow (recomendado · siempre mueve)</option>
+                  <option value="scroll">Marquesina continua (requiere recargar .xaml animado)</option>
                   <option value="rotate">Rotar titular completo</option>
                 </select>
                 <p className="text-[10px] text-slate-400">
-                  {(config.tickerMotionMode || 'scroll') === 'scroll'
-                    ? 'Después de actualizar o cambiar velocidad, vuelve a pulsar «Crear en vMix» (o descarga el .xaml) para cargar la animación.'
-                    : (config.tickerMotionMode || 'scroll') === 'step'
-                      ? 'Mueve el texto automáticamente desde CanalFlow usando SetText (compatible con cualquier vMix sin animación WPF).'
+                  {(config.tickerMotionMode || 'step') === 'scroll'
+                    ? 'Después de actualizar o cambiar velocidad, vuelve a pulsar «Crear en vMix» (o descarga y recarga el .xaml) para cargar la animación corregida.'
+                    : (config.tickerMotionMode || 'step') === 'step'
+                      ? 'Mueve el texto automáticamente desde CanalFlow usando SetText (funciona en cualquier XAML o GT Title de vMix HD 30 sin recargar el archivo).'
                       : 'Cambia un titular completo por vez cada varios segundos.'}
                 </p>
               </div>

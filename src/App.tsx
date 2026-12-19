@@ -542,7 +542,7 @@ function BroadcastWorkspace() {
       const effectiveNext = next && (!isAdBreakActive || graphicsConfig.tickerKeepOnDuringAds);
       const clockNow = new Date();
       const clockText = `${pad2(clockNow.getHours())}:${pad2(clockNow.getMinutes())}`;
-      const motionMode = graphicsConfig.tickerMotionMode || 'scroll';
+      const motionMode = graphicsConfig.tickerMotionMode || 'step';
       if (effectiveNext) {
         tickerStepOffsetRef.current = 0;
         tickerRotateIdxRef.current = 0;
@@ -552,7 +552,7 @@ function BroadcastWorkspace() {
         motionMode === 'scroll'
           ? tickerMarqueeText
           : motionMode === 'step'
-            ? (tickerMarqueeText + tickerMarqueeText).slice(0, 100)
+            ? (tickerMarqueeText + tickerMarqueeText).slice(0, 96)
             : tickerRotationItems[0] || '';
       const res = await dispatchVmixOverlay(
         'Ticker RSS',
@@ -802,12 +802,53 @@ function BroadcastWorkspace() {
         window.clearTimeout(nextHideTimerRef.current);
         nextHideTimerRef.current = null;
       }
+      const hadNow = latestNowStateRef.current.nowVisible;
+      const hadNext = latestNowStateRef.current.nextVisible;
+      if (hadNow || hadNext) {
+        latestNowStateRef.current.nowVisible = false;
+        latestNowStateRef.current.nextVisible = false;
+        setNowVisible(false);
+        setNextVisible(false);
+        if (hadNow) {
+          void dispatchVmixOverlay(
+            'Estás viendo',
+            false,
+            graphicsConfig.nowPlayingOverlayChannel,
+            graphicsConfig.nowPlayingOverlayInputNumber,
+            undefined,
+            'now'
+          );
+        }
+        if (
+          hadNext &&
+          (!hadNow ||
+            graphicsConfig.upNextOverlayChannel !== graphicsConfig.nowPlayingOverlayChannel)
+        ) {
+          void dispatchVmixOverlay(
+            'A continuación',
+            false,
+            graphicsConfig.upNextOverlayChannel,
+            graphicsConfig.upNextOverlayInputNumber,
+            undefined,
+            'next'
+          );
+        }
+      }
     }
 
     prevPlayoutRunningRef.current = engine.playout.isRunning;
     prevAdBreakActiveRef.current = isAdBreakActive;
     prevPlayoutDateKeyRef.current = engine.playout.dateKey;
-  }, [engine.playout.dateKey, engine.playout.isRunning, isAdBreakActive]);
+  }, [
+    dispatchVmixOverlay,
+    engine.playout.dateKey,
+    engine.playout.isRunning,
+    graphicsConfig.nowPlayingOverlayChannel,
+    graphicsConfig.nowPlayingOverlayInputNumber,
+    graphicsConfig.upNextOverlayChannel,
+    graphicsConfig.upNextOverlayInputNumber,
+    isAdBreakActive,
+  ]);
 
   // Primitive ticker input signature so 1-second vMix XML polling NEVER resets ticker timers/offsets
   const tickerMatchedInput = engine.vmixStatus.inputs.find(
@@ -817,7 +858,17 @@ function BroadcastWorkspace() {
     ? tickerMatchedInput.key || String(tickerMatchedInput.number)
     : '';
   const tickerInputType = tickerMatchedInput?.type || '';
-  const tickerMotionMode = graphicsConfig.tickerMotionMode || 'scroll';
+  const tickerTextFieldsSig = (tickerMatchedInput?.textFields || []).map((f) => f.name).join('|');
+  const tickerMotionMode = graphicsConfig.tickerMotionMode || 'step';
+
+  const resolveTickerTextField = useCallback((configuredField?: string): string => {
+    const names = tickerTextFieldsSig ? tickerTextFieldsSig.split('|').filter(Boolean) : [];
+    const clean = (configuredField || '').trim();
+    if (names.length === 0) return clean || 'Headline.Text';
+    if (clean && names.includes(clean)) return clean;
+    const preferred = names.find((n) => /headline|ticker|message|text|body|scroll/i.test(n));
+    return preferred || names[0] || clean || 'Headline.Text';
+  }, [tickerTextFieldsSig]);
 
   // Auto-sync Catholic RSS headlines on native vMix XAML/GT Title or Image PNG inputs (scroll / step / rotate)
   useEffect(() => {
@@ -827,7 +878,7 @@ function BroadcastWorkspace() {
     const isImage = /^image$/i.test(tickerInputType) && store.vmixConfig.connectionMode === 'bridge';
     if (!isTitle && !isImage) return;
 
-    const inputInstanceKey = `${tickerTargetRef}|${tickerInputType}|${tickerMotionMode}`;
+    const inputInstanceKey = `${tickerTargetRef}|${tickerInputType}|${tickerMotionMode}|${tickerTextFieldsSig}`;
     if (lastTickerPushedKeyRef.current !== inputInstanceKey) {
       lastTickerPushedKeyRef.current = inputInstanceKey;
       lastTickerPushedTextRef.current = '';
@@ -838,7 +889,11 @@ function BroadcastWorkspace() {
       const cfg = graphicsConfigRef.current;
       const d = new Date();
       const clockText = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-      if (cfg.tickerVmixBadgeField) {
+      const fieldNames = tickerTextFieldsSig ? tickerTextFieldsSig.split('|').filter(Boolean) : [];
+      if (
+        cfg.tickerVmixBadgeField &&
+        (fieldNames.length === 0 || fieldNames.includes(cfg.tickerVmixBadgeField))
+      ) {
         void setVmixTitleText(
           vmixConfigRef.current,
           tickerTargetRef,
@@ -846,7 +901,10 @@ function BroadcastWorkspace() {
           cfg.tickerLabel || 'NOTICIAS CATÓLICAS'
         );
       }
-      if (cfg.tickerVmixClockField) {
+      if (
+        cfg.tickerVmixClockField &&
+        (fieldNames.length === 0 || fieldNames.includes(cfg.tickerVmixClockField))
+      ) {
         void setVmixTitleText(
           vmixConfigRef.current,
           tickerTargetRef,
@@ -860,15 +918,11 @@ function BroadcastWorkspace() {
     if (isTitle && tickerMotionMode === 'scroll') {
       const pushIfChanged = () => {
         const cfg = graphicsConfigRef.current;
+        const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
         const latestText = tickerMarqueeTextRef.current;
-        if (cfg.tickerVmixTextField && latestText && latestText !== lastTickerPushedTextRef.current) {
+        if (targetField && latestText && latestText !== lastTickerPushedTextRef.current) {
           lastTickerPushedTextRef.current = latestText;
-          void setVmixTitleText(
-            vmixConfigRef.current,
-            tickerTargetRef,
-            cfg.tickerVmixTextField,
-            latestText
-          );
+          void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, latestText);
         }
       };
       pushBadgeAndClock();
@@ -886,17 +940,18 @@ function BroadcastWorkspace() {
       const winLen = 96;
       const pushStep = () => {
         const cfg = graphicsConfigRef.current;
-        if (!cfg.tickerVmixTextField) return;
+        const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
+        if (!targetField) return;
         const base = tickerMarqueeTextRef.current || 'Señal en vivo · Noticias católicas';
         const doubled = base + base;
         const safeOffset = tickerStepOffsetRef.current % Math.max(1, base.length);
         const slice = doubled.slice(safeOffset, safeOffset + winLen);
         tickerStepOffsetRef.current = (safeOffset + 2) % Math.max(1, base.length);
-        void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, cfg.tickerVmixTextField, slice);
+        void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, slice);
       };
       pushStep();
       const speedNorm = Math.max(25, Math.min(180, Number(graphicsConfig.tickerSpeedSec) || 65));
-      const stepMs = Math.max(160, Math.min(480, Math.round(speedNorm * 3.4)));
+      const stepMs = Math.max(130, Math.min(420, Math.round(speedNorm * 2.8)));
       const stepTimer = window.setInterval(pushStep, stepMs);
       const clockTimer = window.setInterval(pushBadgeAndClock, 30_000);
       return () => {
@@ -914,13 +969,9 @@ function BroadcastWorkspace() {
       const cfg = graphicsConfigRef.current;
       if (isTitle) {
         pushBadgeAndClock();
-        if (cfg.tickerVmixTextField) {
-          void setVmixTitleText(
-            vmixConfigRef.current,
-            tickerTargetRef,
-            cfg.tickerVmixTextField,
-            headline
-          );
+        const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
+        if (targetField) {
+          void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, headline);
         }
       } else if (isImage && liveSnapshotRef.current) {
         const dataUrl = renderOverlayPngDataUrl('ticker', cfg, liveSnapshotRef.current, headline);
@@ -945,10 +996,12 @@ function BroadcastWorkspace() {
     graphicsConfig.tickerMotionMode,
     graphicsConfig.tickerRotateSec,
     graphicsConfig.tickerSpeedSec,
+    resolveTickerTextField,
     store.vmixConfig.connectionMode,
     tickerInputType,
     tickerMotionMode,
     tickerTargetRef,
+    tickerTextFieldsSig,
   ]);
 
   // Push updated marquee text in scroll mode only when content actually changes (no timer tear-down)
@@ -956,18 +1009,15 @@ function BroadcastWorkspace() {
     if (!effectiveTickerVisible || store.vmixConfig.connectionMode === 'simulator') return;
     if (!tickerTargetRef || tickerMotionMode !== 'scroll') return;
     if (!/gt|title|xaml/i.test(tickerInputType)) return;
-    if (!graphicsConfig.tickerVmixTextField) return;
+    const targetField = resolveTickerTextField(graphicsConfig.tickerVmixTextField);
+    if (!targetField) return;
     if (tickerMarqueeText === lastTickerPushedTextRef.current) return;
     lastTickerPushedTextRef.current = tickerMarqueeText;
-    void setVmixTitleText(
-      store.vmixConfig,
-      tickerTargetRef,
-      graphicsConfig.tickerVmixTextField,
-      tickerMarqueeText
-    );
+    void setVmixTitleText(store.vmixConfig, tickerTargetRef, targetField, tickerMarqueeText);
   }, [
     effectiveTickerVisible,
     graphicsConfig.tickerVmixTextField,
+    resolveTickerTextField,
     store.vmixConfig,
     tickerInputType,
     tickerMarqueeText,
@@ -977,17 +1027,25 @@ function BroadcastWorkspace() {
 
   // Helper to show "Estás viendo" and start its hide timer only AFTER vMix confirms OverlayIn
   const triggerNowWithAutoHide = useCallback(() => {
+    if (latestNowStateRef.current.isAdBreakActive) return;
     const { durationSec } = latestNowStateRef.current;
     if (nowHideTimerRef.current) {
       window.clearTimeout(nowHideTimerRef.current);
       nowHideTimerRef.current = null;
     }
     void latestToggleNowRef.current(true).then((ok) => {
-      if (ok && durationSec > 0) {
+      if (!ok) return;
+      if (latestNowStateRef.current.isAdBreakActive) {
+        void latestToggleNowRef.current(false);
+        return;
+      }
+      if (durationSec > 0) {
         if (nowHideTimerRef.current) window.clearTimeout(nowHideTimerRef.current);
         nowHideTimerRef.current = window.setTimeout(() => {
           nowHideTimerRef.current = null;
-          void latestToggleNowRef.current(false);
+          if (!latestNowStateRef.current.isAdBreakActive) {
+            void latestToggleNowRef.current(false);
+          }
         }, durationSec * 1000);
       }
     });

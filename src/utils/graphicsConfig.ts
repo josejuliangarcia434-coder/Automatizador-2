@@ -90,7 +90,7 @@ export const DEFAULT_GRAPHICS_CONFIG: TickerGraphicsConfig = {
   tickerVmixTextField: 'Headline.Text',
   tickerVmixClockField: 'Clock.Text',
   tickerRotateSec: 8,
-  tickerMotionMode: 'scroll',
+  tickerMotionMode: 'step',
 };
 
 function migrateLegacyRssUrl(url: string): string {

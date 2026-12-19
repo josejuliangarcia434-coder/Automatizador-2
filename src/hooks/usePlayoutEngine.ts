@@ -129,6 +129,7 @@ export function usePlayoutEngine({
   const activeAdManagedKeyRef = useRef<string | null>(null);
   const pendingCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const adTriggerLockRef = useRef(false);
+  const spotRotationCursorRef = useRef<Record<string, number>>({});
   const adAdvanceLockRef = useRef(false);
   const resumeLockRef = useRef(false);
   const preloadLockRef = useRef(false);
@@ -607,7 +608,7 @@ export function usePlayoutEngine({
 
   // Trigger Commercial Break Mid-Program: uses existing VideoList if present, otherwise AddInput per spot
   const triggerAdBreak = useCallback(
-    async (podId: string, cueId?: string) => {
+    async (podId: string, cueId?: string, maxSpotsOverride?: number) => {
       if (!currentBlock) return;
       if (playout.interruptedProgram || adTriggerLockRef.current || resumeLockRef.current) return;
 
@@ -628,7 +629,21 @@ export function usePlayoutEngine({
         });
       }
 
-      pod.spotIds.forEach((sId) => {
+      const validSpotIds = pod.spotIds.filter((sId) => mediaMap.has(sId));
+      const limit =
+        maxSpotsOverride && maxSpotsOverride > 0
+          ? Math.min(maxSpotsOverride, validSpotIds.length)
+          : validSpotIds.length;
+      const startCursor = spotRotationCursorRef.current[pod.id] || 0;
+      const selectedSpotIds: string[] = [];
+      if (validSpotIds.length > 0) {
+        for (let i = 0; i < limit; i++) {
+          selectedSpotIds.push(validSpotIds[(startCursor + i) % validSpotIds.length]);
+        }
+        spotRotationCursorRef.current[pod.id] = (startCursor + limit) % validSpotIds.length;
+      }
+
+      selectedSpotIds.forEach((sId) => {
         const spot = mediaMap.get(sId);
         if (spot) {
           adQueue.push({
@@ -1231,7 +1246,7 @@ export function usePlayoutEngine({
         if (dueCue && activeBlk.allowAdInterrupt && !adTriggerLockRef.current) {
           triggeredCueIdsRef.current.add(dueCue.id);
           setTimeout(() => {
-            void triggerAdBreak(dueCue.adPodId, dueCue.id);
+            void triggerAdBreak(dueCue.adPodId, dueCue.id, dueCue.maxSpots);
           }, 0);
           return {
             ...prev,

@@ -88,6 +88,7 @@ export interface TemplateSlot {
   refId: string; // mediaId, seriesId, or playlistId
   adPodId: string;
   adBreakIntervalMin: number; // 0 = none, e.g. 15 = insert ad pod every 15m
+  spotsPerBreak?: number; // 0/undefined = all spots in pod
 }
 
 export type AdWindowPlacementMode = 'single_spot_rotate' | 'full_pod';
@@ -99,6 +100,7 @@ export interface AdWindowRule {
   adPodId: string;
   count: number; // Number of breaks/spots to distribute across [startTime, endTime]
   mode: AdWindowPlacementMode;
+  spotsPerBreak?: number; // 0/undefined = all spots when mode === 'full_pod'
 }
 
 export interface DayTemplate {
@@ -115,6 +117,7 @@ export interface AdBreakCue {
   id: string;
   offsetSec: number; // Offset inside the program where break triggers
   adPodId: string;
+  maxSpots?: number; // 0/undefined = all spots in pod
   triggered?: boolean;
 }
 

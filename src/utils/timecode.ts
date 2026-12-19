@@ -119,27 +119,41 @@ export function listDateKeysInRange(startDateKey: string, endDateKey: string, ma
 
 export function computeAdPodDurationSec(
   pod: { introMediaId: string; outMediaId?: string; outroMediaId: string; spotIds: string[] } | undefined,
-  mediaMap: Map<string, { durationSec: number }>
+  mediaMap: Map<string, { durationSec: number }>,
+  maxSpots?: number
 ): number {
   if (!pod) return 0;
   let total = 0;
   if (pod.introMediaId) total += mediaMap.get(pod.introMediaId)?.durationSec || 0;
-  for (const spotId of pod.spotIds) {
-    total += mediaMap.get(spotId)?.durationSec || 0;
+  const spotCount = pod.spotIds.length;
+  if (spotCount > 0) {
+    const allSpotsDur = pod.spotIds.reduce(
+      (acc, spotId) => acc + (mediaMap.get(spotId)?.durationSec || 0),
+      0
+    );
+    if (maxSpots && maxSpots > 0 && maxSpots < spotCount) {
+      total += Math.round((allSpotsDur / spotCount) * maxSpots);
+    } else {
+      total += allSpotsDur;
+    }
   }
   if (pod.outroMediaId) total += mediaMap.get(pod.outroMediaId)?.durationSec || 0;
   return total;
 }
 
 export function computeBlockTotalDurationWithAds(
-  block: { durationSec: number; allowAdInterrupt: boolean; adBreaks: { adPodId: string }[] },
+  block: {
+    durationSec: number;
+    allowAdInterrupt: boolean;
+    adBreaks: { adPodId: string; maxSpots?: number }[];
+  },
   adPodMap: Map<string, { introMediaId: string; outroMediaId: string; spotIds: string[] }>,
   mediaMap: Map<string, { durationSec: number }>
 ): number {
   let total = Math.max(0, block.durationSec || 0);
   if (block.allowAdInterrupt && Array.isArray(block.adBreaks)) {
     for (const cue of block.adBreaks) {
-      total += computeAdPodDurationSec(adPodMap.get(cue.adPodId), mediaMap);
+      total += computeAdPodDurationSec(adPodMap.get(cue.adPodId), mediaMap, cue.maxSpots);
     }
   }
   return total;
@@ -150,7 +164,7 @@ export function computeBlockEndTimeWithAds(
     startTime: string;
     durationSec: number;
     allowAdInterrupt: boolean;
-    adBreaks: { adPodId: string }[];
+    adBreaks: { adPodId: string; maxSpots?: number }[];
   },
   adPodMap: Map<string, { introMediaId: string; outroMediaId: string; spotIds: string[] }>,
   mediaMap: Map<string, { durationSec: number }>

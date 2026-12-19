@@ -86,6 +86,7 @@ export interface SmartChannelPlanConfig {
   fillerPlaylistId?: string;
   adPodId: string;
   adIntervalMin: number;
+  spotsPerBreak?: number;
   smartAdWindows?: AdWindowRule[];
   customSlots?: SmartCustomSlotInput[];
 }
@@ -94,18 +95,21 @@ function buildAdBreaks(
   durationSec: number,
   adPodId: string,
   intervalMin: number,
-  allowInterrupt: boolean
+  allowInterrupt: boolean,
+  spotsPerBreak?: number
 ): AdBreakCue[] {
   if (!allowInterrupt || !adPodId || intervalMin <= 0) return [];
   const intervalSec = intervalMin * 60;
   if (durationSec <= intervalSec + 30) return [];
 
+  const maxSpots = spotsPerBreak && spotsPerBreak > 0 ? spotsPerBreak : undefined;
   const cues: AdBreakCue[] = [];
   for (let offset = intervalSec; offset < durationSec - 30; offset += intervalSec) {
     cues.push({
       id: generateId('cue'),
       offsetSec: offset,
       adPodId,
+      ...(maxSpots ? { maxSpots } : {}),
       triggered: false,
     });
   }
@@ -132,6 +136,10 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
   const usesSeparateAdWindows = Boolean(plan.smartAdWindows && plan.smartAdWindows.length > 0);
   const inlineInterval = usesSeparateAdWindows ? 0 : plan.adIntervalMin;
   const inlinePodId = usesSeparateAdWindows ? '' : plan.adPodId;
+  const inlineSpotsPerBreak =
+    inlinePodId && plan.spotsPerBreak && plan.spotsPerBreak > 0
+      ? plan.spotsPerBreak
+      : undefined;
 
   // Opening short-videos or music warmup between broadcastStart and first fixed block
   if (
@@ -161,6 +169,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: plan.infantilPlaylistId,
       adPodId: inlinePodId,
       adBreakIntervalMin: inlineInterval,
+      ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
   }
 
@@ -173,6 +182,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: plan.predicasPlaylistId,
       adPodId: inlinePodId,
       adBreakIntervalMin: inlineInterval,
+      ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
 
     if (plan.predicasStartEvening && plan.predicasStartEvening.trim()) {
@@ -184,6 +194,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
         refId: plan.predicasPlaylistId,
         adPodId: inlinePodId,
         adBreakIntervalMin: inlineInterval,
+        ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
       });
     }
   }
@@ -198,6 +209,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: plan.musicaPlaylistId,
       adPodId: inlinePodId,
       adBreakIntervalMin: inlineInterval,
+      ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
   }
 
@@ -210,6 +222,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: plan.peliculasPlaylistId,
       adPodId: inlinePodId,
       adBreakIntervalMin: inlineInterval,
+      ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
   }
 
@@ -222,6 +235,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: plan.peliculasPlaylistId,
       adPodId: inlinePodId,
       adBreakIntervalMin: inlineInterval,
+      ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
   }
 
@@ -236,6 +250,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: cs.refId,
       adPodId: cs.allowAds ? inlinePodId : '',
       adBreakIntervalMin: cs.allowAds ? inlineInterval : 0,
+      ...(cs.allowAds && inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
   }
 
@@ -250,6 +265,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       refId: plan.videosCortosPlaylistId || plan.musicaPlaylistId,
       adPodId: inlinePodId,
       adBreakIntervalMin: inlineInterval,
+      ...(inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
     });
   }
 
@@ -317,6 +333,12 @@ function distributeAdWindowsIntoDay(
 
       // Resolve media items for this break
       const breakMedia: MediaItem[] = [];
+      const cueMaxSpots =
+        win.mode === 'single_spot_rotate'
+          ? 1
+          : win.spotsPerBreak && win.spotsPerBreak > 0
+            ? win.spotsPerBreak
+            : undefined;
       if (win.mode === 'single_spot_rotate') {
         if (pod.spotIds.length > 0) {
           const cur = spotCursorMap[pod.id] || 0;
@@ -332,10 +354,19 @@ function distributeAdWindowsIntoDay(
           const intro = mediaMap.get(pod.introMediaId);
           if (intro) breakMedia.push(intro);
         }
-        pod.spotIds.forEach((sId) => {
-          const sp = mediaMap.get(sId);
-          if (sp) breakMedia.push(sp);
-        });
+        const validSpotIds = pod.spotIds.filter((sId) => mediaMap.has(sId));
+        if (validSpotIds.length > 0) {
+          const limit =
+            win.spotsPerBreak && win.spotsPerBreak > 0
+              ? Math.min(win.spotsPerBreak, validSpotIds.length)
+              : validSpotIds.length;
+          const cur = spotCursorMap[pod.id] || 0;
+          for (let sIdx = 0; sIdx < limit; sIdx++) {
+            const sp = mediaMap.get(validSpotIds[(cur + sIdx) % validSpotIds.length]);
+            if (sp) breakMedia.push(sp);
+          }
+          spotCursorMap[pod.id] = (cur + limit) % validSpotIds.length;
+        }
         if (pod.outroMediaId) {
           const outro = mediaMap.get(pod.outroMediaId);
           if (outro) breakMedia.push(outro);
@@ -391,6 +422,7 @@ function distributeAdWindowsIntoDay(
                 id: generateId('cue'),
                 offsetSec: offset,
                 adPodId: pod.id,
+                ...(cueMaxSpots ? { maxSpots: cueMaxSpots } : {}),
                 triggered: false,
               },
             ].sort((a, b) => a.offsetSec - b.offsetSec),
@@ -627,7 +659,8 @@ export function generateScheduleRange(
               media.durationSec,
               slot.adPodId,
               slot.adBreakIntervalMin,
-              allowInterrupt
+              allowInterrupt,
+              slot.spotsPerBreak
             );
             blocks.push({
               id: generateId('blk'),
@@ -659,7 +692,8 @@ export function generateScheduleRange(
               ep.durationSec,
               slot.adPodId,
               slot.adBreakIntervalMin,
-              allowManualMidRoll
+              allowManualMidRoll,
+              slot.spotsPerBreak
             );
 
             blocks.push({
@@ -703,7 +737,8 @@ export function generateScheduleRange(
                 media.durationSec,
                 slot.adPodId,
                 slot.adBreakIntervalMin,
-                allowInterrupt
+                allowInterrupt,
+                slot.spotsPerBreak
               );
               blocks.push({
                 id: generateId('blk'),
@@ -764,7 +799,8 @@ export function generateScheduleRange(
                       clippedDuration,
                       slot.adPodId,
                       slot.adBreakIntervalMin,
-                      media.allowAdInterrupt
+                      media.allowAdInterrupt,
+                      slot.spotsPerBreak
                     )
                   : [];
 
@@ -781,6 +817,9 @@ export function generateScheduleRange(
                   id: generateId('cue'),
                   offsetSec: Math.max(5, clippedDuration - 5),
                   adPodId: slot.adPodId,
+                  ...(slot.spotsPerBreak && slot.spotsPerBreak > 0
+                    ? { maxSpots: slot.spotsPerBreak }
+                    : {}),
                   triggered: false,
                 });
                 secSinceLastAd = 0;
@@ -956,6 +995,7 @@ export interface InstantDayBuildParams {
   adPod?: AdPod;
   adCount?: number;
   adMode?: AdWindowPlacementMode;
+  spotsPerBreak?: number;
   allMediaItems?: MediaItem[];
   existingDay?: ScheduleDay | null;
   preservePastBlocks?: boolean;
@@ -994,6 +1034,7 @@ export function buildInstantDayFromNow(params: InstantDayBuildParams): InstantDa
     adPod,
     adCount = 0,
     adMode = 'single_spot_rotate',
+    spotsPerBreak,
     allMediaItems = [],
     existingDay = null,
     preservePastBlocks = false,
@@ -1122,6 +1163,9 @@ export function buildInstantDayFromNow(params: InstantDayBuildParams): InstantDa
       adPodId: adPod.id,
       count: adCount,
       mode: adMode,
+      ...(adMode === 'full_pod' && spotsPerBreak && spotsPerBreak > 0
+        ? { spotsPerBreak }
+        : {}),
     };
     const distributed = distributeAdWindowsIntoDay(
       finalNewBlocks,
@@ -1182,6 +1226,7 @@ export interface TimedDayBuildParams {
   adPod?: AdPod;
   adCount?: number;
   adMode?: AdWindowPlacementMode;
+  spotsPerBreak?: number;
   allMediaItems?: MediaItem[];
 }
 
@@ -1208,6 +1253,7 @@ export function buildTimedFolderDaySchedule(params: TimedDayBuildParams): TimedD
     adPod,
     adCount = 0,
     adMode = 'single_spot_rotate',
+    spotsPerBreak,
     allMediaItems = [],
   } = params;
 
@@ -1368,6 +1414,9 @@ export function buildTimedFolderDaySchedule(params: TimedDayBuildParams): TimedD
       adPodId: adPod.id,
       count: adCount,
       mode: adMode,
+      ...(adMode === 'full_pod' && spotsPerBreak && spotsPerBreak > 0
+        ? { spotsPerBreak }
+        : {}),
     };
 
     const distributed = distributeAdWindowsIntoDay(

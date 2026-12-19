@@ -236,6 +236,19 @@ export function buildNativeXamlTitle(
 <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Width="1920" Height="1080" Background="Transparent">
+  <UserControl.Triggers>
+    <EventTrigger RoutedEvent="Loaded">
+      <BeginStoryboard>
+        <Storyboard RepeatBehavior="Forever">
+          <DoubleAnimation Storyboard.TargetName="Headline"
+                           Storyboard.TargetProperty="(Canvas.Left)"
+                           From="${viewWidth}"
+                           To="-${estimatedWidth}"
+                           Duration="${wpfDuration}" />
+        </Storyboard>
+      </BeginStoryboard>
+    </EventTrigger>
+  </UserControl.Triggers>
   <Grid Background="Transparent">
     <Border Height="${barHeight}" VerticalAlignment="Bottom"
             Background="${bgBar}" BorderBrush="${accent}" BorderThickness="0,3,0,0">
@@ -253,26 +266,9 @@ export function buildNativeXamlTitle(
         <Border Grid.Column="1" ClipToBounds="True" Panel.ZIndex="1">
           <Canvas ClipToBounds="True" Height="${barHeight}">
             <TextBlock x:Name="Headline" Text="${escapeXml(scrollText)}"
-                       Canvas.Left="0" Canvas.Top="${textTop}"
+                       Canvas.Left="${viewWidth}" Canvas.Top="${textTop}"
                        FontFamily="Segoe UI" FontSize="${fontSize}" FontWeight="SemiBold"
-                       Foreground="${textCol}" TextWrapping="NoWrap">
-              <TextBlock.RenderTransform>
-                <TranslateTransform x:Name="TickerShift" X="${viewWidth}" />
-              </TextBlock.RenderTransform>
-              <TextBlock.Triggers>
-                <EventTrigger RoutedEvent="TextBlock.Loaded">
-                  <BeginStoryboard>
-                    <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="60">
-                      <DoubleAnimation Storyboard.TargetName="TickerShift"
-                                       Storyboard.TargetProperty="X"
-                                       From="${viewWidth}"
-                                       To="-${estimatedWidth}"
-                                       Duration="${wpfDuration}" />
-                    </Storyboard>
-                  </BeginStoryboard>
-                </EventTrigger>
-              </TextBlock.Triggers>
-            </TextBlock>
+                       Foreground="${textCol}" TextWrapping="NoWrap" />
           </Canvas>
         </Border>
         <Border Grid.Column="2" Background="#4D000000" BorderBrush="#26FFFFFF" BorderThickness="1,0,0,0" Padding="22,0" Panel.ZIndex="2">
