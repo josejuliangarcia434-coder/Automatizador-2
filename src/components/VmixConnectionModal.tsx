@@ -6,6 +6,11 @@ import {
   generateWindowsStartupBat,
   VmixStatusResponse,
 } from '../utils/vmixApi';
+import {
+  loadLocalBroadcastPrefs,
+  LocalBroadcastPrefs,
+  saveLocalBroadcastPrefs,
+} from '../utils/operatorPrefs';
 
 interface VmixConnectionModalProps {
   open: boolean;
@@ -34,6 +39,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
 }) => {
   const [draft, setDraft] = useState<VmixConfig>(config);
   const [channelNameDraft, setChannelNameDraft] = useState(stationName);
+  const [audioPrefs, setAudioPrefs] = useState<LocalBroadcastPrefs>(() => loadLocalBroadcastPrefs());
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<VmixStatusResponse | null>(null);
@@ -55,6 +61,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
     if (open) {
       setDraft(config);
       setChannelNameDraft(stationName);
+      setAudioPrefs(loadLocalBroadcastPrefs());
       setTestResult(null);
       setBackupNotice(null);
       if (desktopBridge?.getAutoLaunch) {
@@ -119,6 +126,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
       if (channelNameDraft.trim() && channelNameDraft.trim() !== stationName) {
         await onUpdateStationName(channelNameDraft.trim());
       }
+      saveLocalBroadcastPrefs(audioPrefs);
       await onSaveConfig(draft);
       onClose();
     } finally {
@@ -513,6 +521,48 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                 onChange={(e) => setDraft({ ...draft, emergencyFilePath: e.target.value })}
                 placeholder="C:\vMixMedia\Cortinillas\Loop_Canal.mp4"
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800/70">
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Vol. Programas (%)</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={audioPrefs.defaultAudioVolume}
+                onChange={(e) =>
+                  setAudioPrefs((p) => ({ ...p, defaultAudioVolume: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))
+                }
+                className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Vol. Publicidad (%)</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={audioPrefs.adAudioVolume}
+                onChange={(e) =>
+                  setAudioPrefs((p) => ({ ...p, adAudioVolume: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))
+                }
+                className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Vol. Señal EN VIVO (%)</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={audioPrefs.liveAudioVolume}
+                onChange={(e) =>
+                  setAudioPrefs((p) => ({ ...p, liveAudioVolume: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))
+                }
+                className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white"
               />
             </div>
           </div>

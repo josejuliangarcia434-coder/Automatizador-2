@@ -121,7 +121,7 @@ export interface AdBreakCue {
   triggered?: boolean;
 }
 
-export type ScheduleBlockSourceType = 'media' | 'series_episode' | 'playlist_item' | 'filler';
+export type ScheduleBlockSourceType = 'media' | 'series_episode' | 'playlist_item' | 'filler' | 'live';
 
 export interface ScheduleBlock {
   id: string;
@@ -138,6 +138,9 @@ export interface ScheduleBlock {
   seriesId?: string;
   episodeIndex?: number;
   playlistId?: string;
+  liveInputRef?: string;
+  liveReturnMode?: 'scheduled' | 'manual';
+  audioVolume?: number; // 0..100 optional per-block vMix SetVolume
   allowAdInterrupt: boolean;
   adBreaks: AdBreakCue[];
 }
@@ -237,6 +240,7 @@ export interface VmixCommandLog {
 
 export type AsRunEventType =
   | 'PROGRAM_START'
+  | 'LIVE_START'
   | 'FIXED_START'
   | 'AD_BREAK_START'
   | 'AD_SPOT_AIRED'

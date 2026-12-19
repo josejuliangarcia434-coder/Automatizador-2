@@ -609,6 +609,52 @@ export async function triggerEmergencyInput(
   };
 }
 
+export async function setVmixInputVolume(
+  config: VmixConfig,
+  targetInput: string | number,
+  volumePercent: number
+): Promise<{ ok: boolean; detail: string }> {
+  const clamped = Math.max(0, Math.min(100, Math.round(volumePercent)));
+  return sendVmixCommand(config, 'SetVolume', {
+    Input: targetInput,
+    Value: clamped,
+  });
+}
+
+export function doesVmixInputMatchTarget(
+  input: VmixInputInfo | undefined,
+  opts: {
+    managedKey?: string | null;
+    vmixInputName?: string;
+    filePath?: string;
+    liveInputRef?: string;
+  }
+): boolean {
+  if (!input) return false;
+  if (opts.managedKey && input.key && input.key === opts.managedKey) return true;
+
+  const refCandidates = [opts.liveInputRef, opts.vmixInputName]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+  for (const ref of refCandidates) {
+    if (String(input.number) === ref) return true;
+    if (input.key && input.key.toLowerCase() === ref.toLowerCase()) return true;
+    if (input.title && input.title.toLowerCase() === ref.toLowerCase()) return true;
+  }
+
+  if (opts.filePath) {
+    const fileName = (opts.filePath.split(/[/\\]/).pop() || '').trim().toLowerCase();
+    if (fileName && input.title) {
+      const inpTitle = input.title.trim().toLowerCase();
+      if (inpTitle === fileName || inpTitle.includes(fileName) || fileName.includes(inpTitle)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export async function setVmixOverlayState(
   config: VmixConfig,
   visible: boolean,

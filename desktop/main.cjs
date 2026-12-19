@@ -1,11 +1,167 @@
 const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, shell } = require('electron');
+const { execFile } = require('node:child_process');
 const http = require('node:http');
 const fs = require('node:fs');
+const net = require('node:net');
+const dns = require('node:dns').promises;
 const path = require('node:path');
 
 const STATIC_PORT = 4580;
 const VMIX_BRIDGE_PORT = 8090;
 const DIST_DIR = path.join(__dirname, 'dist');
+const authorizedMediaFiles = new Set();
+const authorizedMediaDirs = new Set();
+let bridgeServerStatus = { ok: false, port: VMIX_BRIDGE_PORT, error: null };
+let crashRecoveryTimestamps = [];
+
+function normalizeAbsPath(p) {
+  return path.resolve(String(p || '').trim());
+}
+
+function authorizeMediaFile(filePath) {
+  try {
+    const resolved = normalizeAbsPath(filePath);
+    if (resolved) authorizedMediaFiles.add(resolved.toLowerCase());
+  } catch {
+    // Ignore invalid paths
+  }
+}
+
+function authorizeMediaDir(dirPath) {
+  try {
+    const resolved = normalizeAbsPath(dirPath);
+    if (resolved) authorizedMediaDirs.add(resolved.toLowerCase());
+  } catch {
+    // Ignore invalid paths
+  }
+}
+
+function isAuthorizedMediaPath(targetPath) {
+  try {
+    const resolved = normalizeAbsPath(targetPath);
+    const ext = path.extname(resolved).toLowerCase();
+    if (!MEDIA_EXTENSIONS.has(ext)) return false;
+    const lower = resolved.toLowerCase();
+    if (authorizedMediaFiles.has(lower)) return true;
+    for (const dir of authorizedMediaDirs) {
+      const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
+      if (lower.startsWith(prefix)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function writeWatchdogLog(message) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'canalflow-watchdog.log');
+    const line = `[${new Date().toISOString()}] ${String(message || '')}\n`;
+    fs.appendFileSync(logPath, line, 'utf8');
+  } catch {
+    // Best-effort log
+  }
+}
+
+function isPrivateOrLocalIp(ip) {
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
+    return true;
+  }
+  const v4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  const parts = v4.split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+async function assertSafeExternalRssUrl(rawUrl) {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Protocolo RSS no permitido');
+  }
+  const host = (parsed.hostname || '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Destino RSS local bloqueado');
+  }
+  if (net.isIP(host) && isPrivateOrLocalIp(host)) {
+    throw new Error('IP privada no permitida');
+  }
+  const resolved = await dns.lookup(host, { all: true });
+  if (!resolved.length || resolved.some((r) => isPrivateOrLocalIp(r.address))) {
+    throw new Error('El dominio RSS resuelve a una red privada');
+  }
+  return parsed.toString();
+}
+
+function isValidTargetHost(host) {
+  const clean = String(host || '').trim();
+  if (!clean || clean.length > 120) return false;
+  if (net.isIP(clean)) return true;
+  return /^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(clean);
+}
+
+function setSafeLocalCors(req, res) {
+  const origin = req.headers.origin;
+  if (!origin) return;
+  try {
+    const parsed = new URL(origin);
+    const isLocal =
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      (parsed.port === String(STATIC_PORT) || parsed.port === String(VMIX_BRIDGE_PORT) || parsed.port === '3000');
+    if (isLocal) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+  } catch {
+    // Ignore malformed Origin
+  }
+}
+
+function probeDurationWithFfprobe(filePath) {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+        { timeout: 4000, windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(undefined);
+            return;
+          }
+          const sec = parseFloat(String(stdout || '').trim());
+          if (Number.isFinite(sec) && sec > 0 && sec < 172800) {
+            resolve(Math.round(sec));
+          } else {
+            resolve(undefined);
+          }
+        }
+      );
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+function getTodayDateTokens() {
+  const d = new Date();
+  const y = String(d.getFullYear());
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return [`${y}-${m}-${day}`, `${y}${m}${day}`, `${day}-${m}-${y}`, `${day}_${m}_${y}`, `${y}_${m}_${day}`];
+}
+
+function getAsRunDir() {
+  const dir = path.join(app.getPath('userData'), 'as-run');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 const MEDIA_EXTENSIONS = new Set([
   '.mp4',
@@ -325,22 +481,31 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
       res.end(JSON.stringify({ ok: false, error: 'Falta url', items: [] }));
       return true;
     }
-    const upstream = await fetch(target, {
+    let safeUrl;
+    try {
+      safeUrl = await assertSafeExternalRssUrl(target);
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'URL inválida', items: [] }));
+      return true;
+    }
+    const upstream = await fetch(safeUrl, {
       headers: {
         'User-Agent': 'CanalFlowTV-RSS/1.0',
         Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
       },
-      redirect: 'follow',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
     });
     if (!upstream.ok) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'HTTP ' + upstream.status, items: [] }));
       return true;
     }
-    const xml = await upstream.text();
-    const items = parseRssXmlBasic(xml, target, limit);
+    const xml = (await upstream.text()).slice(0, 2 * 1024 * 1024);
+    const items = parseRssXmlBasic(xml, safeUrl, limit);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=180' });
-    res.end(JSON.stringify({ ok: true, source: (items[0] && items[0].source) || target, items }));
+    res.end(JSON.stringify({ ok: true, source: (items[0] && items[0].source) || safeUrl, items }));
     return true;
   }
   return false;
@@ -349,7 +514,7 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
 function startStaticServer() {
   return new Promise((resolve, reject) => {
     const server = http.createServer(async (req, res) => {
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      setSafeLocalCors(req, res);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       if (req.method === 'OPTIONS') {
@@ -365,23 +530,35 @@ function startStaticServer() {
           return;
         }
 
-        // Local video/audio metadata + playback stream with Range support
+        // Local video/audio metadata + playback stream confined to authorized user-selected paths
         if (reqUrl.pathname === '/__local_media') {
           const targetPath = reqUrl.searchParams.get('path') || '';
-          if (!targetPath || !fs.existsSync(targetPath)) {
+          if (!targetPath || !isAuthorizedMediaPath(targetPath)) {
+            res.writeHead(403);
+            res.end('Access denied');
+            return;
+          }
+          const resolved = normalizeAbsPath(targetPath);
+          if (!fs.existsSync(resolved)) {
             res.writeHead(404);
             res.end('File not found');
             return;
           }
-          const stat = fs.statSync(targetPath);
-          const ext = path.extname(targetPath).toLowerCase();
+          const stat = fs.statSync(resolved);
+          if (!stat.isFile()) {
+            res.writeHead(403);
+            res.end('Not a file');
+            return;
+          }
+          const ext = path.extname(resolved).toLowerCase();
           const mime = MIME_TYPES[ext] || 'application/octet-stream';
           const range = req.headers.range;
 
           if (range) {
-            const parts = range.replace(/bytes=/, '').split('-');
-            const start = parseInt(parts[0], 10);
-            const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+            const parts = String(range).replace(/bytes=/, '').split('-');
+            const start = Math.max(0, Math.min(stat.size - 1, parseInt(parts[0], 10) || 0));
+            const endRaw = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+            const end = Math.max(start, Math.min(stat.size - 1, Number.isFinite(endRaw) ? endRaw : stat.size - 1));
             const chunkSize = end - start + 1;
             res.writeHead(206, {
               'Content-Range': `bytes ${start}-${end}/${stat.size}`,
@@ -389,14 +566,14 @@ function startStaticServer() {
               'Content-Length': chunkSize,
               'Content-Type': mime,
             });
-            fs.createReadStream(targetPath, { start, end }).pipe(res);
+            fs.createReadStream(resolved, { start, end }).pipe(res);
           } else {
             res.writeHead(200, {
               'Content-Length': stat.size,
               'Content-Type': mime,
               'Accept-Ranges': 'bytes',
             });
-            fs.createReadStream(targetPath).pipe(res);
+            fs.createReadStream(resolved).pipe(res);
           }
           return;
         }
@@ -405,7 +582,12 @@ function startStaticServer() {
         if (relPath === '/') relPath = '/index.html';
 
         const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-        let filePath = path.join(DIST_DIR, safePath);
+        let filePath = path.resolve(DIST_DIR, '.' + path.sep + safePath);
+        if (!filePath.startsWith(DIST_DIR + path.sep) && filePath !== DIST_DIR) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
 
         if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
           filePath = path.join(DIST_DIR, 'index.html');
@@ -433,7 +615,7 @@ function startStaticServer() {
 function startVmixBridgeServer() {
   return new Promise((resolve) => {
     const server = http.createServer(async (req, res) => {
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      setSafeLocalCors(req, res);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
@@ -457,12 +639,17 @@ function startVmixBridgeServer() {
         }
 
         const host = reqUrl.searchParams.get('_targetHost') || '127.0.0.1';
-        const port = reqUrl.searchParams.get('_targetPort') || '8088';
+        const portNum = Number(reqUrl.searchParams.get('_targetPort') || '8088');
+        if (!isValidTargetHost(host) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Host o puerto destino inválido' }));
+          return;
+        }
         reqUrl.searchParams.delete('_targetHost');
         reqUrl.searchParams.delete('_targetPort');
 
-        const vmixUrl = `http://${host}:${port}/api/?${reqUrl.searchParams.toString()}`;
-        const upstream = await fetch(vmixUrl);
+        const vmixUrl = `http://${host}:${portNum}/api/?${reqUrl.searchParams.toString()}`;
+        const upstream = await fetch(vmixUrl, { signal: AbortSignal.timeout(5000) });
         const body = await upstream.text();
 
         res.writeHead(upstream.status, {
@@ -475,11 +662,18 @@ function startVmixBridgeServer() {
       }
     });
 
-    server.on('error', () => {
+    server.on('error', (err) => {
+      const msg = err && err.code === 'EADDRINUSE'
+        ? `Puerto ${VMIX_BRIDGE_PORT} ya está ocupado por otra app o puente.`
+        : (err && err.message) || 'Error en servidor puente vMix';
+      bridgeServerStatus = { ok: false, port: VMIX_BRIDGE_PORT, error: msg };
+      writeWatchdogLog(`BRIDGE ERROR: ${msg}`);
       resolve();
     });
     server.listen(VMIX_BRIDGE_PORT, '127.0.0.1', () => {
       bridgeServer = server;
+      bridgeServerStatus = { ok: true, port: VMIX_BRIDGE_PORT, error: null };
+      writeWatchdogLog(`Bridge ready on 127.0.0.1:${VMIX_BRIDGE_PORT}`);
       resolve();
     });
   });
@@ -498,11 +692,18 @@ function registerIpcHandlers() {
       ],
     });
     if (result.canceled) return [];
-    return result.filePaths.map((fp) => ({
-      name: path.basename(fp),
-      filePath: fp,
-      previewUrl: buildLocalPreviewUrl(fp),
-    }));
+    const out = [];
+    for (const fp of result.filePaths) {
+      authorizeMediaFile(fp);
+      const durationSec = await probeDurationWithFfprobe(fp);
+      out.push({
+        name: path.basename(fp),
+        filePath: fp,
+        previewUrl: buildLocalPreviewUrl(fp),
+        durationSec,
+      });
+    }
+    return out;
   });
 
   ipcMain.handle('canalflow:pick-video-folder', async () => {
@@ -512,18 +713,24 @@ function registerIpcHandlers() {
     });
     if (result.canceled || result.filePaths.length === 0) return [];
     const folder = result.filePaths[0];
+    authorizeMediaDir(folder);
     const entries = fs.readdirSync(folder, { withFileTypes: true });
-    return entries
+    const filtered = entries
       .filter((ent) => ent.isFile() && MEDIA_EXTENSIONS.has(path.extname(ent.name).toLowerCase()))
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-      .map((ent) => {
-        const fp = path.join(folder, ent.name);
-        return {
-          name: ent.name,
-          filePath: fp,
-          previewUrl: buildLocalPreviewUrl(fp),
-        };
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const out = [];
+    for (const ent of filtered) {
+      const fp = path.join(folder, ent.name);
+      authorizeMediaFile(fp);
+      const durationSec = await probeDurationWithFfprobe(fp);
+      out.push({
+        name: ent.name,
+        filePath: fp,
+        previewUrl: buildLocalPreviewUrl(fp),
+        durationSec,
       });
+    }
+    return out;
   });
 
   ipcMain.handle('canalflow:pick-folder-path', async () => {
@@ -532,37 +739,52 @@ function registerIpcHandlers() {
       properties: ['openDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
+    authorizeMediaDir(result.filePaths[0]);
     return result.filePaths[0];
   });
 
   ipcMain.handle('canalflow:inspect-daily-targets', async (_event, targets) => {
     if (!Array.isArray(targets)) return [];
     const results = [];
+    const nowMs = Date.now();
+    const todayTokens = getTodayDateTokens();
 
     for (const target of targets) {
       try {
         const folder = typeof target.dailyWatchFolder === 'string' ? target.dailyWatchFolder.trim() : '';
         if (folder && fs.existsSync(folder) && fs.statSync(folder).isDirectory()) {
+          authorizeMediaDir(folder);
           const entries = fs.readdirSync(folder, { withFileTypes: true });
-          const candidates = entries
+          const allFiles = entries
             .filter((ent) => ent.isFile() && MEDIA_EXTENSIONS.has(path.extname(ent.name).toLowerCase()))
             .map((ent) => {
               const fp = path.join(folder, ent.name);
               const stat = fs.statSync(fp);
               return { name: ent.name, filePath: fp, mtimeMs: stat.mtimeMs, size: stat.size };
             })
+            // Skip empty or still-copying files (modified < 10 seconds ago)
+            .filter((f) => f.size > 1024 && nowMs - f.mtimeMs > 10_000);
+
+          const todayMatches = allFiles
+            .filter((f) => todayTokens.some((tok) => f.name.includes(tok)))
             .sort((a, b) => b.mtimeMs - a.mtimeMs);
+          const candidates = todayMatches.length > 0
+            ? todayMatches
+            : allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
           if (candidates.length > 0) {
-            const newest = candidates[0];
+            const chosen = candidates[0];
+            authorizeMediaFile(chosen.filePath);
+            const durationSec = await probeDurationWithFfprobe(chosen.filePath);
             results.push({
               id: target.id,
               exists: true,
-              resolvedFilePath: newest.filePath,
-              fileName: newest.name,
-              previewUrl: buildLocalPreviewUrl(newest.filePath),
-              mtimeMs: newest.mtimeMs,
-              size: newest.size,
+              resolvedFilePath: chosen.filePath,
+              fileName: chosen.name,
+              previewUrl: buildLocalPreviewUrl(chosen.filePath),
+              durationSec,
+              mtimeMs: chosen.mtimeMs,
+              size: chosen.size,
             });
             continue;
           }
@@ -571,12 +793,15 @@ function registerIpcHandlers() {
         const directPath = typeof target.filePath === 'string' ? target.filePath.trim() : '';
         if (directPath && fs.existsSync(directPath) && fs.statSync(directPath).isFile()) {
           const stat = fs.statSync(directPath);
+          authorizeMediaFile(directPath);
+          const durationSec = await probeDurationWithFfprobe(directPath);
           results.push({
             id: target.id,
             exists: true,
             resolvedFilePath: directPath,
             fileName: path.basename(directPath),
             previewUrl: buildLocalPreviewUrl(directPath),
+            durationSec,
             mtimeMs: stat.mtimeMs,
             size: stat.size,
           });
@@ -651,6 +876,49 @@ function registerIpcHandlers() {
       powerSaveId = null;
     }
   });
+
+  ipcMain.on('canalflow:append-asrun-log', (_event, entry) => {
+    try {
+      if (!entry || typeof entry !== 'object') return;
+      const monthKey = typeof entry.dateKey === 'string' && /^\d{4}-\d{2}/.test(entry.dateKey)
+        ? entry.dateKey.slice(0, 7)
+        : new Date().toISOString().slice(0, 7);
+      const target = path.join(getAsRunDir(), `${monthKey}.jsonl`);
+      fs.appendFileSync(target, JSON.stringify(entry) + '\n', 'utf8');
+    } catch {
+      // Best-effort append
+    }
+  });
+
+  ipcMain.handle('canalflow:load-asrun-logs', (_event, limit = 5000) => {
+    try {
+      const maxRows = Math.max(100, Math.min(20000, Number(limit) || 5000));
+      const dir = getAsRunDir();
+      const files = fs.readdirSync(dir)
+        .filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f))
+        .sort()
+        .reverse()
+        .slice(0, 6);
+      const rows = [];
+      for (const file of files) {
+        if (rows.length >= maxRows) break;
+        const lines = fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n');
+        for (let i = lines.length - 1; i >= 0 && rows.length < maxRows; i--) {
+          if (!lines[i]) continue;
+          try {
+            rows.push(JSON.parse(lines[i]));
+          } catch {
+            // Skip malformed line
+          }
+        }
+      }
+      return rows;
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('canalflow:get-bridge-status', () => bridgeServerStatus);
 }
 
 async function createWindow() {
@@ -682,6 +950,25 @@ async function createWindow() {
     return { action: 'allow' };
   });
 
+  // Watchdog: recover automatically if renderer crashes or freezes during 24/7 broadcast
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    writeWatchdogLog(`RENDERER GONE: ${details.reason}`);
+    const now = Date.now();
+    crashRecoveryTimestamps = crashRecoveryTimestamps.filter((t) => now - t < 120_000);
+    if (crashRecoveryTimestamps.length < 5 && mainWindow && !mainWindow.isDestroyed()) {
+      crashRecoveryTimestamps.push(now);
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          void mainWindow.loadURL(`http://127.0.0.1:${port}`);
+        }
+      }, 1500);
+    }
+  });
+
+  mainWindow.on('unresponsive', () => {
+    writeWatchdogLog('WINDOW UNRESPONSIVE');
+  });
+
   await mainWindow.loadURL(`http://127.0.0.1:${port}`);
 
   mainWindow.on('closed', () => {
@@ -689,16 +976,29 @@ async function createWindow() {
   });
 }
 
-app.whenReady().then(() => {
-  registerIpcHandlers();
-  void createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createWindow();
+// Single-instance lock: prevents opening two CanalFlow processes that send duplicate vMix commands
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(() => {
+    registerIpcHandlers();
+    void createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        void createWindow();
+      }
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

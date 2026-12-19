@@ -14,17 +14,20 @@ import {
 } from '../types/broadcast';
 import { generateId, getDateKey, pad2, secondsToTimecode, timecodeToSeconds } from '../utils/timecode';
 import {
+  doesVmixInputMatchTarget,
   ensureVmixInputLoaded,
   fetchVmixStatus,
   loadAdPodIntoVmixList,
   preloadVmixInputToPreview,
   removeVmixInput,
   sendVmixCommand,
+  setVmixInputVolume,
   setVmixOverlayState,
   transitionAndEnsureOnAir,
   triggerEmergencyInput,
   VmixStatusResponse,
 } from '../utils/vmixApi';
+import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
@@ -140,6 +143,11 @@ export function usePlayoutEngine({
   const [autoStartWaiting, setAutoStartWaiting] = useState(false);
   const vmixInputsRef = useRef(vmixStatus.inputs);
   vmixInputsRef.current = vmixStatus.inputs;
+  const playoutRef = useRef<PlayoutState>(playout);
+  playoutRef.current = playout;
+  const activeDayRef = useRef<ScheduleDay | null>(null);
+  const currentBlockRef = useRef<ScheduleBlock | null>(null);
+  const desktopAsRunLoadedRef = useRef(false);
 
   // Persist playout state for reload resilience
   useEffect(() => {
@@ -159,6 +167,34 @@ export function usePlayoutEngine({
     }
   }, [asRunLogs]);
 
+  // Load extended As-Run history from Electron Desktop JSONL once at startup
+  useEffect(() => {
+    if (desktopAsRunLoadedRef.current) return;
+    desktopAsRunLoadedRef.current = true;
+    const desktop = (
+      window as unknown as {
+        canalflowDesktop?: {
+          loadAsRunLogs?: (limit?: number) => Promise<AsRunLogEntry[]>;
+        };
+      }
+    ).canalflowDesktop;
+    if (!desktop?.loadAsRunLogs) return;
+    void desktop.loadAsRunLogs(5000).then((rows) => {
+      if (!Array.isArray(rows) || rows.length === 0) return;
+      setAsRunLogs((prev) => {
+        const seen = new Set(prev.map((e) => e.id));
+        const merged = [...prev];
+        for (const r of rows) {
+          if (r && r.id && !seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+        return merged.slice(0, 5000);
+      });
+    });
+  }, []);
+
   // Notify Electron powerSaveBlocker when on-air state changes
   useEffect(() => {
     const desktop = (
@@ -176,15 +212,13 @@ export function usePlayoutEngine({
       null
     );
   }, [scheduleDays, playout.dateKey]);
+  activeDayRef.current = activeDay;
 
   const currentBlock: ScheduleBlock | null = useMemo(() => {
-    if (!activeDay) return null;
-    if (playout.currentBlockId) {
-      const found = activeDay.blocks.find((b) => b.id === playout.currentBlockId);
-      if (found) return found;
-    }
-    return activeDay.blocks[0] || null;
+    if (!activeDay || !playout.currentBlockId) return null;
+    return activeDay.blocks.find((b) => b.id === playout.currentBlockId) || null;
   }, [activeDay, playout.currentBlockId]);
+  currentBlockRef.current = currentBlock;
 
   const nextBlock: ScheduleBlock | null = useMemo(() => {
     if (!activeDay || !currentBlock) return null;
@@ -225,17 +259,21 @@ export function usePlayoutEngine({
       const d = new Date();
       const dateKey = getDateKey(d);
       const timestamp = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-      setAsRunLogs((prev) =>
-        [
-          {
-            id: generateId('ar'),
-            dateKey,
-            timestamp,
-            ...entry,
-          },
-          ...prev,
-        ].slice(0, 1000)
-      );
+      const record: AsRunLogEntry = {
+        id: generateId('ar'),
+        dateKey,
+        timestamp,
+        ...entry,
+      };
+      setAsRunLogs((prev) => [record, ...prev].slice(0, 5000));
+      const desktop = (
+        window as unknown as {
+          canalflowDesktop?: {
+            appendAsRunLog?: (entry: AsRunLogEntry) => void;
+          };
+        }
+      ).canalflowDesktop;
+      desktop?.appendAsRunLog?.(record);
     },
     []
   );
@@ -291,14 +329,25 @@ export function usePlayoutEngine({
           !playout.emergencyActive
         ) {
           const activeInp = status.inputs.find((i) => i.number === status.activeInput);
-          if (activeInp && activeInp.positionMs > 0) {
-            // Real vMix End-of-File trigger: switch cleanly on the actual last frame
+          const matchesCurrentBlock =
+            Boolean(currentBlock) &&
+            doesVmixInputMatchTarget(activeInp, {
+              managedKey: activeManagedKeyRef.current,
+              vmixInputName: currentBlock?.vmixInputName,
+              filePath: currentBlock?.filePath,
+              liveInputRef: currentBlock?.liveInputRef,
+            });
+          const isLiveBlock = currentBlock?.sourceType === 'live';
+
+          if (matchesCurrentBlock && activeInp && !isLiveBlock && activeInp.positionMs > 0) {
+            // Real vMix End-of-File trigger scaled to polling interval so polls never skip the window
+            const eofWindowMs = Math.max(1200, Math.round(intervalMs * 1.5));
             if (
               vmixConfig.useVmixEndOfFileTrigger !== false &&
               playout.autoFollow &&
-              activeInp.durationMs > 2000 &&
+              activeInp.durationMs > 2500 &&
               activeInp.positionMs > 1000 &&
-              activeInp.durationMs - activeInp.positionMs <= 650 &&
+              activeInp.durationMs - activeInp.positionMs <= eofWindowMs &&
               currentBlock &&
               eofTriggeredBlockRef.current !== currentBlock.id
             ) {
@@ -376,14 +425,30 @@ export function usePlayoutEngine({
 
   const triggerEmergencySlate = useCallback(
     async (reason = 'Activación manual de cortinilla de emergencia') => {
+      // Clean up any orphaned dynamic ad or preloaded Preview input
+      const orphanAdKey = activeAdManagedKeyRef.current;
+      activeAdManagedKeyRef.current = null;
+      const orphanPreload = preloadedBlockRef.current;
+      preloadedBlockRef.current = null;
+
       const res = await triggerEmergencyInput(vmixConfig, vmixInputsRef.current, appendLog);
       appendLog('EMERGENCY_SLATE', { Input: res.targetInput }, res.ok, res.detail);
+
+      if (vmixConfig.autoRemovePreviousInput) {
+        if (orphanAdKey && orphanAdKey !== res.targetInput) {
+          void removeVmixInput(vmixConfig, orphanAdKey);
+        }
+        if (orphanPreload?.isManaged && orphanPreload.key !== res.targetInput) {
+          void removeVmixInput(vmixConfig, orphanPreload.key);
+        }
+      }
 
       setPlayout((prev) => ({
         ...prev,
         isRunning: true,
         emergencyActive: true,
         interruptedProgram: null,
+        preloadedBlockId: null,
         lastError: res.ok ? null : res.detail,
       }));
 
@@ -413,6 +478,10 @@ export function usePlayoutEngine({
       manualPauseRef.current = false;
       eofTriggeredBlockRef.current = null;
       const previousManagedKey = activeManagedKeyRef.current;
+      const orphanAdKey = activeAdManagedKeyRef.current;
+      activeAdManagedKeyRef.current = null;
+      const isLive = block.sourceType === 'live';
+      const prefs = loadLocalBroadcastPrefs();
 
       let loadRes: {
         ok: boolean;
@@ -423,7 +492,35 @@ export function usePlayoutEngine({
       };
 
       const preloaded = preloadedBlockRef.current;
-      if (preloaded && preloaded.blockId === block.id) {
+      if (isLive) {
+        const liveRef = (block.liveInputRef || block.vmixInputName || '1').trim();
+        let resolvedLive = liveRef;
+        let matchedNum: number | undefined;
+        if (vmixConfig.connectionMode !== 'simulator') {
+          const found = vmixInputsRef.current.find(
+            (i) =>
+              String(i.number) === liveRef ||
+              i.key.toLowerCase() === liveRef.toLowerCase() ||
+              i.title.toLowerCase() === liveRef.toLowerCase()
+          );
+          if (found) {
+            resolvedLive = found.key || String(found.number);
+            matchedNum = found.number;
+          }
+        }
+        // Clean up any preloaded file that will not be used because a live feed took over
+        if (preloaded && preloaded.isManaged && vmixConfig.autoRemovePreviousInput) {
+          void removeVmixInput(vmixConfig, preloaded.key);
+        }
+        preloadedBlockRef.current = null;
+        loadRes = {
+          ok: true,
+          targetInput: resolvedLive,
+          inputNumber: matchedNum,
+          isManagedInput: false,
+          detail: `Señal EN VIVO seleccionada (${liveRef})`,
+        };
+      } else if (preloaded && preloaded.blockId === block.id) {
         loadRes = {
           ok: true,
           targetInput: preloaded.key,
@@ -432,6 +529,10 @@ export function usePlayoutEngine({
         };
         preloadedBlockRef.current = null;
       } else {
+        if (preloaded && preloaded.isManaged && vmixConfig.autoRemovePreviousInput) {
+          void removeVmixInput(vmixConfig, preloaded.key);
+        }
+        preloadedBlockRef.current = null;
         loadRes = await ensureVmixInputLoaded(
           vmixConfig,
           block.vmixInputName || '1',
@@ -442,8 +543,8 @@ export function usePlayoutEngine({
 
       const inputTarget = loadRes.targetInput;
 
-      if (vmixConfig.autoLoadInputs) {
-        appendLog('AddInput / Resolve', { Input: inputTarget }, loadRes.ok, loadRes.detail);
+      if (vmixConfig.autoLoadInputs || isLive) {
+        appendLog(isLive ? 'LIVE / Resolve' : 'AddInput / Resolve', { Input: inputTarget }, loadRes.ok, loadRes.detail);
       }
 
       if (!loadRes.ok && vmixConfig.connectionMode !== 'simulator') {
@@ -457,34 +558,43 @@ export function usePlayoutEngine({
         }
       }
 
-      if (loadRes.isManagedInput) {
-        activeManagedKeyRef.current = inputTarget;
-      } else {
-        activeManagedKeyRef.current = null;
-      }
+      activeManagedKeyRef.current = loadRes.isManagedInput ? inputTarget : null;
 
       await transitionAndEnsureOnAir(vmixConfig, inputTarget, {
-        startAtSec,
-        restartIfZero: startAtSec <= 0,
+        startAtSec: isLive ? 0 : startAtSec,
+        restartIfZero: !isLive && startAtSec <= 0,
         onCommand: appendLog,
       });
 
-      // Auto-remove the previous dynamically loaded video input once transition completes
-      if (
-        vmixConfig.autoRemovePreviousInput &&
-        previousManagedKey &&
-        previousManagedKey !== inputTarget
-      ) {
+      // Apply target audio volume (block override or default booth level)
+      const targetVol =
+        typeof block.audioVolume === 'number'
+          ? block.audioVolume
+          : isLive
+          ? prefs.liveAudioVolume
+          : prefs.defaultAudioVolume;
+      if (targetVol < 100 || typeof block.audioVolume === 'number') {
+        void setVmixInputVolume(vmixConfig, inputTarget, targetVol);
+      }
+
+      // Auto-remove previous dynamic program or interrupted dynamic ad input once transition finishes
+      if (vmixConfig.autoRemovePreviousInput) {
         if (pendingCleanupTimerRef.current) {
           clearTimeout(pendingCleanupTimerRef.current);
         }
-        const removeDelayMs = Math.max(450, (vmixConfig.transitionMs || 500) + 350);
-        pendingCleanupTimerRef.current = setTimeout(() => {
-          void (async () => {
-            const rmRes = await removeVmixInput(vmixConfig, previousManagedKey);
-            appendLog('RemoveInput', { Input: previousManagedKey }, rmRes.ok, rmRes.detail);
-          })();
-        }, removeDelayMs);
+        const keysToClean = [previousManagedKey, orphanAdKey].filter(
+          (k): k is string => Boolean(k) && k !== inputTarget
+        );
+        if (keysToClean.length > 0) {
+          const removeDelayMs = Math.max(450, (vmixConfig.transitionMs || 500) + 350);
+          pendingCleanupTimerRef.current = setTimeout(() => {
+            keysToClean.forEach((key) => {
+              void removeVmixInput(vmixConfig, key).then((rmRes) => {
+                appendLog('RemoveInput', { Input: key }, rmRes.ok, rmRes.detail);
+              });
+            });
+          }, removeDelayMs);
+        }
       }
 
       if (vmixConfig.enableOverlays) {
@@ -503,8 +613,8 @@ export function usePlayoutEngine({
         autoFollow: ensureAutoFollow ? true : prev.autoFollow,
         dateKey: overrideDateKey || prev.dateKey,
         currentBlockId: block.id,
-        elapsedSec: startAtSec,
-        anchorElapsedSec: startAtSec,
+        elapsedSec: isLive ? 0 : startAtSec,
+        anchorElapsedSec: isLive ? 0 : startAtSec,
         anchorTimestampMs: nowMs,
         overlayActive: vmixConfig.enableOverlays ? true : prev.overlayActive,
         interruptedProgram: null,
@@ -514,19 +624,20 @@ export function usePlayoutEngine({
       }));
 
       appendAsRun({
-        eventType: reason === 'FIXED' ? 'FIXED_START' : 'PROGRAM_START',
+        eventType: isLive ? 'LIVE_START' : reason === 'FIXED' ? 'FIXED_START' : 'PROGRAM_START',
         title: block.title,
         subtitle: block.subtitle,
         category: block.category,
         durationSec: block.durationSec,
-        filePath: block.filePath,
+        filePath: isLive ? `LIVE:${block.liveInputRef || block.vmixInputName}` : block.filePath,
         vmixInput: loadRes.inputNumber ? `#${loadRes.inputNumber}` : inputTarget,
-        notes:
-          reason === 'FIXED'
-            ? `Disparo automático en horario fijo (${block.startTime})`
-            : reason === 'AUTO'
-            ? 'Continuación automática de escaleta'
-            : 'Envío manual Al Aire',
+        notes: isLive
+          ? `Señal EN VIVO al aire (${block.liveReturnMode === 'manual' ? 'retorno manual' : 'retorno programado'})`
+          : reason === 'FIXED'
+          ? `Disparo automático en horario fijo (${block.startTime})`
+          : reason === 'AUTO'
+          ? 'Continuación automática de escaleta'
+          : 'Envío manual Al Aire',
       });
     },
     [appendAsRun, appendLog, triggerEmergencySlate, vmixConfig]
@@ -755,6 +866,11 @@ export function usePlayoutEngine({
             restartIfZero: true,
             onCommand: appendLog,
           });
+        }
+
+        const prefs = loadLocalBroadcastPrefs();
+        if (prefs.adAudioVolume < 100) {
+          void setVmixInputVolume(vmixConfig, adTargetInput, prefs.adAudioVolume);
         }
 
         if (vmixConfig.enableOverlays) {
@@ -1021,8 +1137,13 @@ export function usePlayoutEngine({
     const nextRunning = !playout.isRunning;
     manualPauseRef.current = !nextRunning;
     const targetInput = playout.interruptedProgram
-      ? String(vmixConfig.adInputNumber || 4)
-      : activeManagedKeyRef.current || currentBlock?.vmixInputName || '1';
+      ? playout.interruptedProgram.activeAdInputKey ||
+        activeAdManagedKeyRef.current ||
+        String(vmixConfig.adInputNumber || 4)
+      : activeManagedKeyRef.current ||
+        currentBlock?.liveInputRef ||
+        currentBlock?.vmixInputName ||
+        '1';
 
     await dispatchVmix(nextRunning ? 'Play' : 'Pause', { Input: targetInput });
     const nowMs = Date.now();
@@ -1119,233 +1240,250 @@ export function usePlayoutEngine({
       setNow(currentWall);
       onDailyRefreshCheck?.(currentWall);
 
-      setPlayout((prev) => {
-        if (!prev.isRunning) return prev;
+      const prev = playoutRef.current;
+      if (!prev.isRunning) return;
 
-        // 0. 24/7 Midnight Day Rollover
-        const currentWallDateKey = getDateKey(currentWall);
-        let workingDay = activeDay;
-        if (currentWallDateKey !== prev.dateKey) {
-          const tomorrow = scheduleDays.find((d) => d.dateKey === currentWallDateKey);
-          if (tomorrow) {
-            workingDay = tomorrow;
-            triggeredFixedIdsRef.current.clear();
-            triggeredCueIdsRef.current.clear();
-            if (tomorrow.blocks[0]) {
-              setTimeout(() => {
-                void takeBlockOnAir(tomorrow.blocks[0], 0, 'AUTO');
-              }, 0);
-            }
-            return {
-              ...prev,
-              dateKey: currentWallDateKey,
-              currentBlockId: tomorrow.blocks[0]?.id || null,
-              elapsedSec: 0,
-              anchorElapsedSec: 0,
-              anchorTimestampMs: nowMs,
-              interruptedProgram: null,
-            };
-          }
-        }
+      // 0. 24/7 Midnight Day Rollover (holds overnight slate if first block starts later, e.g. 05:45)
+      const currentWallDateKey = getDateKey(currentWall);
+      let workingDay = activeDayRef.current;
+      const wallSecOfDay =
+        currentWall.getHours() * 3600 +
+        currentWall.getMinutes() * 60 +
+        currentWall.getSeconds();
 
-        if (!workingDay) return prev;
+      if (currentWallDateKey !== prev.dateKey) {
+        const tomorrow = scheduleDays.find((d) => d.dateKey === currentWallDateKey);
+        if (tomorrow) {
+          workingDay = tomorrow;
+          triggeredFixedIdsRef.current.clear();
+          triggeredCueIdsRef.current.clear();
+          const firstBlk = tomorrow.blocks[0];
+          const firstStartSec = firstBlk ? timecodeToSeconds(firstBlk.startTime) : 86400;
+          const startNow = Boolean(firstBlk && wallSecOfDay >= firstStartSec);
 
-        const wallSecOfDay =
-          currentWall.getHours() * 3600 +
-          currentWall.getMinutes() * 60 +
-          currentWall.getSeconds();
-
-        // 1. Check Horarios Fijos (Hard-Start with 5-second grace window against background tab throttling)
-        const fixedMatch = workingDay.blocks.find((b) => {
-          if (!b.isFixedTime) return false;
-          if (triggeredFixedIdsRef.current.has(b.id) || b.id === prev.currentBlockId) {
-            return false;
-          }
-          const targetSec = timecodeToSeconds(b.startTime);
-          return wallSecOfDay >= targetSec && wallSecOfDay - targetSec <= 5;
-        });
-
-        if (fixedMatch) {
-          triggeredFixedIdsRef.current.add(fixedMatch.id);
-          setTimeout(() => {
-            void takeBlockOnAir(fixedMatch, 0, 'FIXED');
-          }, 0);
-          return {
-            ...prev,
-            currentBlockId: fixedMatch.id,
+          setPlayout((curr) => ({
+            ...curr,
+            dateKey: currentWallDateKey,
+            currentBlockId: startNow ? firstBlk.id : null,
             elapsedSec: 0,
             anchorElapsedSec: 0,
             anchorTimestampMs: nowMs,
             interruptedProgram: null,
-          };
+            emergencyActive: !startNow && vmixConfig.autoFallbackToEmergency !== false,
+          }));
+
+          if (startNow && firstBlk) {
+            void takeBlockOnAir(firstBlk, 0, 'AUTO', currentWallDateKey);
+          } else if (vmixConfig.autoFallbackToEmergency !== false) {
+            void triggerEmergencySlateRef.current?.(
+              firstBlk
+                ? `Espera nocturna hasta ${firstBlk.startTime} (${firstBlk.title})`
+                : 'Cambio de día sin programación'
+            );
+          }
+          return;
+        }
+      }
+
+      if (!workingDay) return;
+
+      // 1. Check Horarios Fijos (Hard-Start with 60-second grace window against PC stalls/restarts)
+      const fixedMatch = workingDay.blocks.find((b) => {
+        if (!b.isFixedTime) return false;
+        if (triggeredFixedIdsRef.current.has(b.id) || b.id === prev.currentBlockId) {
+          return false;
+        }
+        const targetSec = timecodeToSeconds(b.startTime);
+        return wallSecOfDay >= targetSec && wallSecOfDay - targetSec <= 60;
+      });
+
+      if (fixedMatch) {
+        triggeredFixedIdsRef.current.add(fixedMatch.id);
+        setPlayout((curr) => ({
+          ...curr,
+          currentBlockId: fixedMatch.id,
+          elapsedSec: 0,
+          anchorElapsedSec: 0,
+          anchorTimestampMs: nowMs,
+          interruptedProgram: null,
+          emergencyActive: false,
+        }));
+        void takeBlockOnAir(fixedMatch, 0, 'FIXED');
+        return;
+      }
+
+      // 2. If inside a Commercial Break (Ad Pod), advance using Date.now() anchor & auto-resume
+      if (prev.interruptedProgram) {
+        const inter = prev.interruptedProgram;
+        const activeAd = inter.adQueue[inter.currentAdIndex];
+        if (!activeAd) {
+          setPlayout((curr) => ({ ...curr, interruptedProgram: null }));
+          return;
         }
 
-        // 2. If inside a Commercial Break (Ad Pod), advance using Date.now() anchor & auto-resume!
-        if (prev.interruptedProgram) {
-          const inter = prev.interruptedProgram;
-          const activeAd = inter.adQueue[inter.currentAdIndex];
-          if (!activeAd) {
-            return { ...prev, interruptedProgram: null };
-          }
-
-          if (adAdvanceLockRef.current || resumeLockRef.current) {
-            return prev;
-          }
-
-          const nextAdElapsed = Math.max(
-            0,
-            inter.adAnchorElapsedSec + Math.floor((nowMs - inter.adAnchorTimestampMs) / 1000)
-          );
-
-          if (nextAdElapsed < activeAd.durationSec) {
-            return {
-              ...prev,
-              interruptedProgram: {
-                ...inter,
-                currentAdElapsedSec: nextAdElapsed,
-              },
-            };
-          }
-
-          // Move to next spot in Ad Pod
-          const nextIdx = inter.currentAdIndex + 1;
-          if (nextIdx < inter.adQueue.length) {
-            adAdvanceLockRef.current = true;
-            setTimeout(() => {
-              void advanceToAdSpot(inter, nextIdx);
-            }, 0);
-            return prev;
-          }
-
-          // Ad Pod Finished -> Auto-Resume interrupted program once!
-          resumeLockRef.current = true;
-          setTimeout(() => {
-            void resumeInterruptedProgram();
-          }, 0);
-          return prev;
+        if (adAdvanceLockRef.current || resumeLockRef.current) {
+          return;
         }
 
-        // 3. Normal drift-free program playback tick
-        const activeBlk =
-          workingDay.blocks.find((b) => b.id === prev.currentBlockId) || workingDay.blocks[0];
-        if (!activeBlk) return prev;
-
-        const nextElapsed = Math.max(
+        const nextAdElapsed = Math.max(
           0,
-          prev.anchorElapsedSec + Math.floor((nowMs - prev.anchorTimestampMs) / 1000)
+          inter.adAnchorElapsedSec + Math.floor((nowMs - inter.adAnchorTimestampMs) / 1000)
         );
 
-        // Check mid-program commercial break cue
-        const dueCue = activeBlk.adBreaks.find(
-          (cue) =>
-            nextElapsed >= cue.offsetSec &&
-            !cue.triggered &&
-            !triggeredCueIdsRef.current.has(cue.id)
-        );
-
-        if (dueCue && activeBlk.allowAdInterrupt && !adTriggerLockRef.current) {
-          triggeredCueIdsRef.current.add(dueCue.id);
-          setTimeout(() => {
-            void triggerAdBreak(dueCue.adPodId, dueCue.id, dueCue.maxSpots);
-          }, 0);
-          return {
-            ...prev,
-            elapsedSec: nextElapsed,
-          };
+        if (nextAdElapsed < activeAd.durationSec) {
+          setPlayout((curr) =>
+            curr.interruptedProgram
+              ? {
+                  ...curr,
+                  interruptedProgram: {
+                    ...curr.interruptedProgram,
+                    currentAdElapsedSec: nextAdElapsed,
+                  },
+                }
+              : curr
+          );
+          return;
         }
 
-        // Preload upcoming block into vMix Preview X seconds before end for 0 ms seamless cut
-        const preloadLeadSec = Math.max(5, Math.min(60, vmixConfig.preloadLeadSec ?? 12));
-        const remainingBlockSec = activeBlk.durationSec - nextElapsed;
+        const nextIdx = inter.currentAdIndex + 1;
+        if (nextIdx < inter.adQueue.length) {
+          adAdvanceLockRef.current = true;
+          void advanceToAdSpot(inter, nextIdx);
+          return;
+        }
+
+        resumeLockRef.current = true;
+        void resumeInterruptedProgram();
+        return;
+      }
+
+      // 3. If waiting overnight (currentBlockId === null) and emergency slate is holding, wait for fixedMatch above
+      if (!prev.currentBlockId) {
+        return;
+      }
+
+      const activeBlk = workingDay.blocks.find((b) => b.id === prev.currentBlockId);
+      if (!activeBlk) return;
+
+      const nextElapsed = Math.max(
+        0,
+        prev.anchorElapsedSec + Math.floor((nowMs - prev.anchorTimestampMs) / 1000)
+      );
+
+      // Check mid-program commercial break cue (never interrupt live feeds)
+      const dueCue =
+        activeBlk.sourceType !== 'live'
+          ? activeBlk.adBreaks.find(
+              (cue) =>
+                nextElapsed >= cue.offsetSec &&
+                !cue.triggered &&
+                !triggeredCueIdsRef.current.has(cue.id)
+            )
+          : undefined;
+
+      if (dueCue && activeBlk.allowAdInterrupt && !adTriggerLockRef.current) {
+        triggeredCueIdsRef.current.add(dueCue.id);
+        setPlayout((curr) => ({ ...curr, elapsedSec: nextElapsed }));
+        void triggerAdBreak(dueCue.adPodId, dueCue.id, dueCue.maxSpots);
+        return;
+      }
+
+      // Preload upcoming file block into vMix Preview X seconds before end
+      const preloadLeadSec = Math.max(5, Math.min(60, vmixConfig.preloadLeadSec ?? 12));
+      const remainingBlockSec = activeBlk.durationSec - nextElapsed;
+      if (
+        vmixConfig.enablePreloadPreview !== false &&
+        prev.autoFollow &&
+        remainingBlockSec <= preloadLeadSec &&
+        remainingBlockSec > 1 &&
+        !preloadLockRef.current
+      ) {
+        const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
+        const following = workingDay.blocks[curIdx + 1];
         if (
-          vmixConfig.enablePreloadPreview !== false &&
-          prev.autoFollow &&
-          remainingBlockSec <= preloadLeadSec &&
-          remainingBlockSec > 1 &&
-          !preloadLockRef.current
+          following &&
+          following.sourceType !== 'live' &&
+          preloadedBlockRef.current?.blockId !== following.id
         ) {
+          preloadLockRef.current = true;
+          void preloadVmixInputToPreview(
+            vmixConfig,
+            following.vmixInputName || '1',
+            following.filePath,
+            vmixInputsRef.current,
+            appendLog
+          )
+            .then((res) => {
+              if (res.ok) {
+                preloadedBlockRef.current = {
+                  blockId: following.id,
+                  key: res.targetInput,
+                  isManaged: res.isManagedInput,
+                };
+                setPlayout((curr) => ({ ...curr, preloadedBlockId: following.id }));
+              }
+            })
+            .finally(() => {
+              preloadLockRef.current = false;
+            });
+        }
+      }
+
+      // Check end of current block (respect manual return mode on live feeds)
+      const shouldEndBlock =
+        nextElapsed >= activeBlk.durationSec &&
+        !(activeBlk.sourceType === 'live' && activeBlk.liveReturnMode === 'manual');
+
+      if (shouldEndBlock) {
+        if (activeBlk.sourceType === 'series_episode' && activeBlk.seriesId) {
+          const ser = seriesList.find((s) => s.id === activeBlk.seriesId);
+          if (ser && ser.episodes.length > 0) {
+            const nextEp =
+              ((activeBlk.episodeIndex ?? ser.nextEpisodeIndex) + 1) %
+              ser.episodes.length;
+            onAdvanceSeriesEpisode(ser.id, nextEp);
+          }
+        }
+
+        if (prev.autoFollow) {
           const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
           const following = workingDay.blocks[curIdx + 1];
-          if (following && preloadedBlockRef.current?.blockId !== following.id) {
-            preloadLockRef.current = true;
-            setTimeout(() => {
-              void preloadVmixInputToPreview(
-                vmixConfig,
-                following.vmixInputName || '1',
-                following.filePath,
-                vmixInputsRef.current,
-                appendLog
-              )
-                .then((res) => {
-                  if (res.ok) {
-                    preloadedBlockRef.current = {
-                      blockId: following.id,
-                      key: res.targetInput,
-                      isManaged: res.isManagedInput,
-                    };
-                    setPlayout((curr) => ({ ...curr, preloadedBlockId: following.id }));
-                  }
-                })
-                .finally(() => {
-                  preloadLockRef.current = false;
-                });
-            }, 0);
+          if (following) {
+            setPlayout((curr) => ({
+              ...curr,
+              currentBlockId: following.id,
+              elapsedSec: 0,
+              anchorElapsedSec: 0,
+              anchorTimestampMs: nowMs,
+            }));
+            void takeBlockOnAir(following, 0, 'AUTO');
+            return;
+          }
+
+          if (vmixConfig.autoFallbackToEmergency !== false && !prev.emergencyActive) {
+            setPlayout((curr) => ({
+              ...curr,
+              emergencyActive: true,
+              elapsedSec: activeBlk.durationSec,
+            }));
+            void triggerEmergencySlateRef.current?.('Fin de escaleta sin siguiente bloque');
+            return;
           }
         }
 
-        // Check end of current block
-        if (nextElapsed >= activeBlk.durationSec) {
-          if (activeBlk.sourceType === 'series_episode' && activeBlk.seriesId) {
-            const ser = seriesList.find((s) => s.id === activeBlk.seriesId);
-            if (ser && ser.episodes.length > 0) {
-              const nextEp =
-                ((activeBlk.episodeIndex ?? ser.nextEpisodeIndex) + 1) %
-                ser.episodes.length;
-              onAdvanceSeriesEpisode(ser.id, nextEp);
-            }
-          }
+        setPlayout((curr) => ({
+          ...curr,
+          isRunning: false,
+          elapsedSec: activeBlk.durationSec,
+        }));
+        return;
+      }
 
-          if (prev.autoFollow) {
-            const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
-            const following = workingDay.blocks[curIdx + 1];
-            if (following) {
-              setTimeout(() => {
-                void takeBlockOnAir(following, 0, 'AUTO');
-              }, 0);
-              return {
-                ...prev,
-                currentBlockId: following.id,
-                elapsedSec: 0,
-                anchorElapsedSec: 0,
-                anchorTimestampMs: nowMs,
-              };
-            }
-
-            if (vmixConfig.autoFallbackToEmergency !== false && !prev.emergencyActive) {
-              setTimeout(() => {
-                void triggerEmergencySlateRef.current?.('Fin de escaleta sin siguiente bloque');
-              }, 0);
-              return {
-                ...prev,
-                emergencyActive: true,
-                elapsedSec: activeBlk.durationSec,
-              };
-            }
-          }
-
-          return {
-            ...prev,
-            isRunning: false,
-            elapsedSec: activeBlk.durationSec,
-          };
-        }
-
-        return {
-          ...prev,
-          currentBlockId: activeBlk.id,
-          elapsedSec: nextElapsed,
-        };
-      });
+      setPlayout((curr) => ({
+        ...curr,
+        currentBlockId: activeBlk.id,
+        elapsedSec: nextElapsed,
+      }));
     }, 500);
 
     return () => clearInterval(timer);

@@ -10,6 +10,7 @@ interface AsRunLogViewProps {
 
 const EVENT_LABELS: Record<AsRunEventType, string> = {
   PROGRAM_START: 'Inicio Programa',
+  LIVE_START: 'Señal EN VIVO',
   FIXED_START: 'Horario Fijo',
   AD_BREAK_START: 'Corte Publicitario',
   AD_SPOT_AIRED: 'Spot Emitido',

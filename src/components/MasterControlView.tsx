@@ -30,9 +30,19 @@ import {
   computeBlockTotalDurationWithAds,
   formatDateSpanish,
   formatDurationCompact,
+  getDateKey,
   secondsToTimecode,
   timecodeToSeconds,
 } from '../utils/timecode';
+import { getLiturgicalDayInfo, LiturgicalColorId } from '../utils/liturgicalCalendar';
+
+const LITURGICAL_DOT_CLASS: Record<LiturgicalColorId, string> = {
+  morado: 'bg-violet-500',
+  blanco: 'bg-amber-400',
+  verde: 'bg-emerald-500',
+  rojo: 'bg-red-500',
+  rosa: 'bg-pink-400',
+};
 
 interface MasterControlViewProps {
   playout: PlayoutState;
@@ -118,11 +128,14 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   const [preflightBusy, setPreflightBusy] = useState(false);
   const [preflightReport, setPreflightReport] = useState<PreflightReport | null>(null);
 
+  const liturgical = getLiturgicalDayInfo(activeDay?.dateKey || getDateKey(new Date()));
+
   const runPreflightCheck = async () => {
     setPreflightBusy(true);
     try {
       const targets: { time: string; label: string; path: string }[] = [];
       (activeDay?.blocks || []).forEach((blk) => {
+        if (blk.sourceType === 'live') return;
         targets.push({ time: blk.startTime, label: blk.title, path: blk.filePath });
       });
 
@@ -237,6 +250,17 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
               {activeDay ? formatDateSpanish(activeDay.dateKey) : 'Sin fecha activa'} ·{' '}
               {activeDay?.blocks.length || 0} bloques programados
             </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+              <span
+                className={`inline-block w-2 h-2 rounded-full shrink-0 ${LITURGICAL_DOT_CLASS[liturgical.color]}`}
+                aria-hidden="true"
+              />
+              <span className="font-medium text-white">{liturgical.seasonLabel}</span>
+              {liturgical.feastName && (
+                <span className="text-amber-300 font-medium">· {liturgical.feastName}</span>
+              )}
+              <span className="text-slate-400">· {liturgical.rosaryMysteries}</span>
+            </div>
           </div>
           {scheduleDays.length > 0 && (
             <select
@@ -464,7 +488,12 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
               </span>
               <span className="text-slate-600">/</span>
               <span className="font-mono text-slate-400">
-                Input: {interrupted ? `Ad #${vmixConfig.adInputNumber}` : currentBlock?.vmixInputName || 'N/A'}
+                Input:{' '}
+                {interrupted
+                  ? `Ad #${vmixConfig.adInputNumber}`
+                  : currentBlock?.sourceType === 'live'
+                  ? `LIVE:${currentBlock.liveInputRef || currentBlock.vmixInputName || '1'}`
+                  : currentBlock?.vmixInputName || 'N/A'}
               </span>
             </div>
             <div className="font-mono text-xs text-slate-300 tabular-nums">
@@ -484,11 +513,19 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             />
 
             <div className="relative z-10 flex items-center justify-between">
-              <span className="font-mono text-xs text-slate-300 bg-black/60 px-2.5 py-1 rounded">
+              <span
+                className={`font-mono text-xs px-2.5 py-1 rounded ${
+                  currentBlock?.sourceType === 'live' && !interrupted && !playout.emergencyActive
+                    ? 'bg-red-600/80 text-white font-semibold'
+                    : 'text-slate-300 bg-black/60'
+                }`}
+              >
                 {playout.emergencyActive
                   ? 'EMERGENCIA EN BUCLE'
                   : interrupted
                   ? 'PAUSA PUBLICITARIA'
+                  : currentBlock?.sourceType === 'live'
+                  ? 'SEÑAL EN VIVO'
                   : currentBlock?.isFixedTime
                   ? 'HORARIO FIJO'
                   : 'PLAYOUT CONTINUO'}
@@ -500,7 +537,11 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
 
             <div className="relative z-10 space-y-1.5">
               <div className="text-xs text-slate-400 font-mono truncate">
-                {interrupted ? activeAd?.filePath : currentBlock?.filePath || 'Sin ruta de archivo'}
+                {interrupted
+                  ? activeAd?.filePath
+                  : currentBlock?.sourceType === 'live'
+                  ? `Entrada directa vMix: ${currentBlock.liveInputRef || currentBlock.vmixInputName || '1'}`
+                  : currentBlock?.filePath || 'Sin ruta de archivo'}
               </div>
               <h2 className="font-display text-2xl font-semibold text-white leading-tight text-balance">
                 {pgmTitle}

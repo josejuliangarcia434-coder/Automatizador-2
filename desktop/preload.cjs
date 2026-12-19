@@ -10,4 +10,7 @@ contextBridge.exposeInMainWorld('canalflowDesktop', {
   getAutoLaunch: () => ipcRenderer.invoke('canalflow:get-auto-launch'),
   setAutoLaunch: (enabled) => ipcRenderer.invoke('canalflow:set-auto-launch', Boolean(enabled)),
   setOnAirPowerGuard: (active) => ipcRenderer.send('canalflow:set-power-guard', Boolean(active)),
+  appendAsRunLog: (entry) => ipcRenderer.send('canalflow:append-asrun-log', entry),
+  loadAsRunLogs: (limit) => ipcRenderer.invoke('canalflow:load-asrun-logs', limit),
+  getBridgeStatus: () => ipcRenderer.invoke('canalflow:get-bridge-status'),
 });

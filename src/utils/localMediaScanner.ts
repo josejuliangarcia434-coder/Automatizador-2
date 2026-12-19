@@ -2,6 +2,7 @@ export interface ScannedMediaFile {
   title: string;
   filePath: string;
   durationSec: number;
+  durationError?: boolean;
   season?: number;
   episodeNumber?: number;
 }
@@ -10,6 +11,7 @@ interface DesktopMediaPickResult {
   name: string;
   filePath: string;
   previewUrl: string;
+  durationSec?: number;
 }
 
 export function isElectronDesktop(): boolean {
@@ -64,17 +66,17 @@ export function readMediaDurationFromUrl(srcUrl: string, revokeAfter = false): P
       resolve(sec);
     };
 
-    const timeout = window.setTimeout(() => cleanup(1800), 5000);
+    const timeout = window.setTimeout(() => cleanup(0), 6000);
 
     video.onloadedmetadata = () => {
       window.clearTimeout(timeout);
-      const dur = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration) : 1800;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration) : 0;
       cleanup(dur);
     };
 
     video.onerror = () => {
       window.clearTimeout(timeout);
-      cleanup(1800);
+      cleanup(0);
     };
 
     video.src = srcUrl;
@@ -123,12 +125,17 @@ export async function scanFromDesktopDialog(mode: 'files' | 'folder'): Promise<S
   );
 
   return mapWithConcurrency(sorted, 6, async (item, i) => {
-    const durationSec = await readMediaDurationFromUrl(item.previewUrl, false);
+    const probed =
+      typeof item.durationSec === 'number' && Number.isFinite(item.durationSec) && item.durationSec > 0
+        ? Math.round(item.durationSec)
+        : 0;
+    const durationSec = probed > 0 ? probed : await readMediaDurationFromUrl(item.previewUrl, false);
     const parsedEp = parseEpisodeMetadata(item.name, i);
     return {
       title: cleanTitleFromFilename(item.name),
       filePath: item.filePath,
       durationSec,
+      durationError: durationSec <= 0,
       season: parsedEp.season,
       episodeNumber: parsedEp.episodeNumber,
     };
@@ -161,6 +168,7 @@ export async function scanFromBrowserFileList(
       title: cleanTitleFromFilename(file.name),
       filePath: `${normalizedPrefix}${file.name}`,
       durationSec,
+      durationError: durationSec <= 0,
       season: parsedEp.season,
       episodeNumber: parsedEp.episodeNumber,
     };
@@ -183,6 +191,7 @@ export interface DailyInspectionUpdate {
   id: string;
   filePath: string;
   durationSec: number;
+  durationError?: boolean;
   changed: boolean;
 }
 
@@ -202,6 +211,7 @@ export async function inspectAndMeasureDailyMedia(
             resolvedFilePath?: string;
             fileName?: string;
             previewUrl?: string;
+            durationSec?: number;
             mtimeMs?: number;
           }[]
         >;
@@ -226,14 +236,20 @@ export async function inspectAndMeasureDailyMedia(
     if (!res.exists || !res.resolvedFilePath || !res.previewUrl) continue;
     const prev = targets.find((t) => t.id === res.id);
     if (!prev) continue;
-    const measuredDuration = await readMediaDurationFromUrl(res.previewUrl, false);
+    const probed =
+      typeof res.durationSec === 'number' && Number.isFinite(res.durationSec) && res.durationSec > 0
+        ? Math.round(res.durationSec)
+        : 0;
+    const measuredDuration = probed > 0 ? probed : await readMediaDurationFromUrl(res.previewUrl, false);
+    const effectiveDuration = measuredDuration > 0 ? measuredDuration : prev.durationSec;
     const changed =
       res.resolvedFilePath !== prev.filePath ||
-      Math.abs(measuredDuration - prev.durationSec) >= 1;
+      (measuredDuration > 0 && Math.abs(measuredDuration - prev.durationSec) >= 1);
     updates.push({
       id: res.id,
       filePath: res.resolvedFilePath,
-      durationSec: Math.max(1, measuredDuration),
+      durationSec: Math.max(1, effectiveDuration),
+      durationError: measuredDuration <= 0,
       changed,
     });
   }
@@ -289,6 +305,7 @@ export async function scanBrowserFolderFiles(
       title: cleanTitleFromFilename(file.name),
       filePath: `${prefixClean}${subPath}`,
       durationSec,
+      durationError: durationSec <= 0,
       season: parsedEp.season,
       episodeNumber: parsedEp.episodeNumber,
     };

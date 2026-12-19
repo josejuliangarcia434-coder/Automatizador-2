@@ -31,6 +31,49 @@ export function getPngFilename(mode: 'ticker' | 'now' | 'next' | 'all'): string 
   return 'CanalFlow_TodoEn1.png';
 }
 
+export interface TickerLayoutMetrics {
+  fontSize: number;
+  barHeight: number;
+  motionMode: 'scroll' | 'step' | 'rotate';
+  showClock: boolean;
+  badgeText: string;
+  badgeFontSize: number;
+  viewWidth: number;
+  stepFontSize: number;
+  stepWinChars: number;
+}
+
+/**
+ * Shared conservative layout calculation used by both the WPF XAML generator
+ * and the live SetText step-scroll runner so text never clips at the right edge.
+ */
+export function computeTickerLayoutMetrics(config: TickerGraphicsConfig): TickerLayoutMetrics {
+  const fontSize = Math.max(18, Math.min(34, Number(config.tickerFontSizePx) || 24));
+  const barHeight = Math.max(54, Math.round(fontSize * 2.45));
+  const motionMode = config.tickerMotionMode || 'step';
+  const showClock = config.showClockInTicker !== false;
+  const badgeText = (config.tickerLabel || 'NOTICIAS CATÓLICAS').trim();
+  const badgeFontSize = Math.max(14, Math.round(fontSize * 0.68));
+  // Conservative estimates for Segoe UI Bold badge and Consolas Bold clock at 1920x1080
+  const clockWidthEst = showClock ? 136 : 0;
+  const badgeWidthEst = Math.max(180, Math.round(badgeText.length * badgeFontSize * 0.78) + 64);
+  const viewWidth = Math.max(760, 1920 - badgeWidthEst - clockWidthEst);
+  const stepFontSize = Math.max(18, Math.round(fontSize * 0.92));
+  // Consolas Bold average advance width is ~0.58-0.61 em; use 0.64 to avoid right-edge ClipToBounds truncation
+  const stepWinChars = Math.max(48, Math.min(110, Math.floor((viewWidth - 56) / (stepFontSize * 0.64))));
+  return {
+    fontSize,
+    barHeight,
+    motionMode,
+    showClock,
+    badgeText,
+    badgeFontSize,
+    viewWidth,
+    stepFontSize,
+    stepWinChars,
+  };
+}
+
 /**
  * Generates valid, zero-dependency WPF XAML titles natively supported by vMix
  * (including vMix HD 30) with guaranteed transparent Background="Transparent".
@@ -123,12 +166,8 @@ export function buildNativeXamlTitle(
   }
 
   // mode === 'ticker'
-  const fontSize = Math.max(18, Math.min(34, Number(config.tickerFontSizePx) || 24));
-  const barHeight = Math.max(54, Math.round(fontSize * 2.45));
-  const motionMode = config.tickerMotionMode || 'scroll';
-  const showClock = config.showClockInTicker !== false;
-  const badgeText = config.tickerLabel || 'NOTICIAS CATÓLICAS';
-  const badgeFontSize = Math.max(14, Math.round(fontSize * 0.68));
+  const layout = computeTickerLayoutMetrics(config);
+  const { fontSize, barHeight, motionMode, showClock, badgeText, badgeFontSize, viewWidth, stepFontSize, stepWinChars } = layout;
   const sep = config.tickerSeparator || '   ✦   ';
   const allParts = [
     ...(config.tickerManualMessages || []).map((m) => m.trim()).filter(Boolean),
@@ -136,9 +175,6 @@ export function buildNativeXamlTitle(
   ];
   const baseMarquee =
     allParts.length > 0 ? allParts.join(sep) + sep : `Señal en vivo · Noticias católicas${sep}`;
-  const clockWidthEst = showClock ? 124 : 0;
-  const badgeWidthEst = Math.max(180, Math.round(badgeText.length * badgeFontSize * 0.72) + 48);
-  const viewWidth = Math.max(820, 1920 - badgeWidthEst - clockWidthEst);
 
   // WPF Duration requires HH:MM:SS where seconds < 60
   const speedSec = Math.max(15, Math.min(240, Math.round(Number(config.tickerSpeedSec) || 65)));
@@ -188,9 +224,7 @@ export function buildNativeXamlTitle(
   }
 
   if (motionMode === 'step') {
-    const stepFontSize = Math.max(18, Math.round(fontSize * 0.92));
-    const winChars = Math.max(60, Math.min(130, Math.floor((viewWidth - 40) / (stepFontSize * 0.56))));
-    const initialWindow = (baseMarquee + baseMarquee).slice(0, winChars);
+    const initialWindow = (baseMarquee + baseMarquee).slice(0, stepWinChars);
     return `<?xml version="1.0" encoding="utf-8"?>
 <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -230,7 +264,7 @@ export function buildNativeXamlTitle(
   // motionMode === 'scroll' — native 60fps WPF marquee animation inside clipped Canvas
   // Repeat text enough times to avoid empty gaps on short manual messages while respecting speed.
   const scrollText = baseMarquee.length < 180 ? `${baseMarquee}${baseMarquee}` : baseMarquee;
-  const estimatedWidth = Math.max(viewWidth + 400, Math.round(scrollText.length * fontSize * 0.64) + 180);
+  const estimatedWidth = Math.max(viewWidth + 500, Math.round(scrollText.length * fontSize * 0.68) + 220);
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"

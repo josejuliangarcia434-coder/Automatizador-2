@@ -8,6 +8,7 @@ import {
   GripVertical,
   Lock,
   Plus,
+  Radio,
   Search,
   Trash2,
   Zap,
@@ -34,7 +35,16 @@ import {
   timecodeToSeconds,
 } from '../utils/timecode';
 import { getItemCategoryLabel } from '../utils/mediaCategories';
+import { getLiturgicalDayInfo, LiturgicalColorId } from '../utils/liturgicalCalendar';
 import { exportScheduleToM3U, exportScheduleToVmixCsv } from '../utils/vmixApi';
+
+const LITURGICAL_DOT_CLASS: Record<LiturgicalColorId, string> = {
+  morado: 'bg-violet-500',
+  blanco: 'bg-amber-400',
+  verde: 'bg-emerald-500',
+  rojo: 'bg-red-500',
+  rosa: 'bg-pink-400',
+};
 
 interface ScheduleGridViewProps {
   scheduleDays: ScheduleDay[];
@@ -47,6 +57,7 @@ interface ScheduleGridViewProps {
   initialDateKey?: string;
   activePlayoutDateKey?: string;
   isPlayoutRunning?: boolean;
+  readOnly?: boolean;
   onSaveDay: (day: ScheduleDay) => Promise<void>;
   onClearScheduleRange: (
     startDateKey: string,
@@ -69,6 +80,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   initialDateKey,
   activePlayoutDateKey,
   isPlayoutRunning,
+  readOnly = false,
   onSaveDay,
   onClearScheduleRange,
   onSendBlockOnAir,
@@ -96,12 +108,18 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   }, [initialDateKey]);
 
   const [newStartTime, setNewStartTime] = useState('12:00:00');
-  const [newSourceKind, setNewSourceKind] = useState<'media' | 'series' | 'playlist'>('media');
+  const [newSourceKind, setNewSourceKind] = useState<'media' | 'series' | 'playlist' | 'live'>('media');
   const [newMediaCatFilter, setNewMediaCatFilter] = useState<string>('all');
   const [newRefId, setNewRefId] = useState(mediaItems[0]?.id || '');
   const [newIsFixed, setNewIsFixed] = useState(true);
   const [newAdPodId, setNewAdPodId] = useState(adPods[0]?.id || '');
   const [newAdOffsetMin, setNewAdOffsetMin] = useState(15);
+  const [newLiveTitle, setNewLiveTitle] = useState('Santa Misa EN VIVO');
+  const [newLiveInputRef, setNewLiveInputRef] = useState('1');
+  const [newLiveDurationMin, setNewLiveDurationMin] = useState(60);
+  const [newLiveReturnMode, setNewLiveReturnMode] = useState<'scheduled' | 'manual'>('scheduled');
+
+  const liturgical = useMemo(() => getLiturgicalDayInfo(selectedDateKey), [selectedDateKey]);
 
   // Drag-and-drop catalog & row reorder state
   const [catalogOpen, setCatalogOpen] = useState(true);
@@ -196,7 +214,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
     }
   };
 
-  const handleSourceKindChange = (kind: 'media' | 'series' | 'playlist') => {
+  const handleSourceKindChange = (kind: 'media' | 'series' | 'playlist' | 'live') => {
     setNewSourceKind(kind);
     if (kind === 'media') setNewRefId(filteredLooseMedia[0]?.id || '');
     if (kind === 'series') setNewRefId(seriesList[0]?.id || '');
@@ -212,6 +230,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
 
   const handleAddBlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const startNorm = normalizeHHMMSS(newStartTime);
     const adBreaks =
       newAdPodId && newAdOffsetMin > 0
@@ -291,6 +310,29 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
         });
         cursor += m.durationSec;
       });
+    } else if (newSourceKind === 'live') {
+      const cleanRef = newLiveInputRef.trim() || '1';
+      const cleanTitle = newLiveTitle.trim() || 'Transmisión EN VIVO';
+      const durationSec = Math.max(60, Math.round((Number(newLiveDurationMin) || 60) * 60));
+      newBlocks.push({
+        id: generateId('blk'),
+        startTime: startNorm,
+        durationSec,
+        title: cleanTitle,
+        subtitle:
+          newLiveReturnMode === 'manual'
+            ? `Entrada vMix ${cleanRef} · Retorno manual`
+            : `Entrada vMix ${cleanRef} · Retorno automático`,
+        category: 'program',
+        sourceType: 'live',
+        isFixedTime: newIsFixed,
+        filePath: '',
+        vmixInputName: cleanRef,
+        liveInputRef: cleanRef,
+        liveReturnMode: newLiveReturnMode,
+        allowAdInterrupt: false,
+        adBreaks: [],
+      });
     }
 
     const updatedBlocks = [...currentDay.blocks, ...newBlocks].sort(
@@ -304,6 +346,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   };
 
   const handleToggleFixed = async (blockId: string) => {
+    if (readOnly) return;
     const updated = currentDay.blocks.map((b) =>
       b.id === blockId ? { ...b, isFixedTime: !b.isFixedTime } : b
     );
@@ -311,6 +354,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   };
 
   const handleDeleteBlock = async (blockId: string) => {
+    if (readOnly) return;
     const updated = currentDay.blocks.filter((b) => b.id !== blockId);
     await onSaveDay({
       ...currentDay,
@@ -336,6 +380,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   };
 
   const insertMediaIntoSchedule = async (mediaId: string, beforeBlockId?: string | null) => {
+    if (readOnly) return;
     const media = mediaItems.find((m) => m.id === mediaId);
     if (!media) return;
 
@@ -389,6 +434,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   };
 
   const reorderExistingBlock = async (sourceBlockId: string, targetBlockId: string) => {
+    if (readOnly) return;
     if (sourceBlockId === targetBlockId) return;
     const list = [...currentDay.blocks];
     const fromIdx = list.findIndex((b) => b.id === sourceBlockId);
@@ -439,10 +485,22 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
             {formatDateSpanish(selectedDateKey)} · {currentDay.blocks.length} bloques ·{' '}
             {formatDurationCompact(currentDayTotalWithAds)} total con publicidad
           </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+            <span
+              className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${LITURGICAL_DOT_CLASS[liturgical.color]}`}
+              aria-hidden="true"
+            />
+            <span className="font-medium text-white">{liturgical.seasonLabel}</span>
+            {liturgical.feastName && (
+              <span className="text-amber-300 font-medium">· {liturgical.feastName}</span>
+            )}
+            <span className="text-slate-400">· {liturgical.rosaryMysteries}</span>
+            <span className="text-slate-500">({liturgical.colorLabel})</span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {onOpenInstantDay && (
+          {!readOnly && onOpenInstantDay && (
             <button
               type="button"
               onClick={onOpenInstantDay}
@@ -452,7 +510,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
               En Hora Actual: Generar Hoy
             </button>
           )}
-          {onOpenCalendarPlanner && (
+          {!readOnly && onOpenCalendarPlanner && (
             <button
               type="button"
               onClick={() => onOpenCalendarPlanner(selectedDateKey)}
@@ -497,16 +555,25 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
             <Download className="w-3.5 h-3.5 text-emerald-400" />
             Exportar CSV
           </button>
-          <button
-            type="button"
-            onClick={openClearPanel}
-            className="px-3.5 py-2 bg-[#111827] hover:bg-red-950/50 border border-red-800/70 text-red-300 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Limpiar Parrilla
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={openClearPanel}
+              className="px-3.5 py-2 bg-[#111827] hover:bg-red-950/50 border border-red-800/70 text-red-300 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Limpiar Parrilla
+            </button>
+          )}
         </div>
       </div>
+
+      {readOnly && (
+        <div className="bg-amber-950/30 border border-amber-700/60 rounded-lg px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2">
+          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>Modo Cabina Protegida: solo lectura, exportación y envío al aire.</span>
+        </div>
+      )}
 
       {clearNotice && (
         <div className="bg-emerald-950/30 border border-emerald-700/60 rounded-lg px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between gap-3">
@@ -521,7 +588,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
         </div>
       )}
 
-      {clearPanelOpen && (
+      {!readOnly && clearPanelOpen && (
         <div className="bg-[#111827] border border-red-800/70 rounded-xl p-4 space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -645,235 +712,289 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
       )}
 
       {/* Add Block Form */}
-      <form
-        onSubmit={handleAddBlock}
-        className="bg-[#111827] border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-      >
-        <div className="md:col-span-2 space-y-1">
-          <div className="flex items-center justify-between gap-1">
-            <label className="text-[11px] text-slate-400 block">Hora Inicio</label>
-            {lastBlockEndWithAds && (
-              <button
-                type="button"
-                onClick={() => setNewStartTime(lastBlockEndWithAds)}
-                className="text-[10px] font-mono text-amber-400 hover:text-amber-300 whitespace-nowrap"
-              >
-                Fin: {lastBlockEndWithAds.slice(0, 5)}
-              </button>
-            )}
-          </div>
-          <input
-            type="text"
-            value={newStartTime}
-            onChange={(e) => setNewStartTime(e.target.value)}
-            placeholder="14:00:00"
-            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
-          />
-        </div>
-
-        <div className="md:col-span-2 space-y-1">
-          <label className="text-[11px] text-slate-400 block">Tipo de Contenido</label>
-          <select
-            value={newSourceKind}
-            onChange={(e) =>
-              handleSourceKindChange(e.target.value as 'media' | 'series' | 'playlist')
-            }
-            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-          >
-            <option value="media">Programa / Película</option>
-            <option value="series">Serie (Próx. Capítulo)</option>
-            <option value="playlist">Playlist Completa</option>
-          </select>
-        </div>
-
-        <div className="md:col-span-3 space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-[11px] text-slate-400 block">Elemento</label>
-            {newSourceKind === 'media' && (
-              <select
-                value={newMediaCatFilter}
-                onChange={(e) => handleLooseCatFilterChange(e.target.value)}
-                aria-label="Filtrar por categoría"
-                className="bg-[#0B0F17] border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300"
-              >
-                <option value="all">Todas las categorías</option>
-                {mediaCategories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          <select
-            value={newRefId}
-            onChange={(e) => setNewRefId(e.target.value)}
-            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-          >
-            {newSourceKind === 'media' &&
-              filteredLooseMedia.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.title} ({formatDurationCompact(m.durationSec)})
-                </option>
-              ))}
-            {newSourceKind === 'series' &&
-              seriesList.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.title} (Sig: E{(s.nextEpisodeIndex % Math.max(1, s.episodes.length)) + 1})
-                </option>
-              ))}
-            {newSourceKind === 'playlist' &&
-              playlists.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.mediaIds.length} items)
-                </option>
-              ))}
-          </select>
-        </div>
-
-        <div className="md:col-span-2 space-y-1">
-          <label className="text-[11px] text-slate-400 block">Tanda Publicitaria</label>
-          <select
-            value={newAdPodId}
-            onChange={(e) => setNewAdPodId(e.target.value)}
-            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-          >
-            <option value="">Sin cortes</option>
-            {adPods.map((pod) => (
-              <option key={pod.id} value={pod.id}>
-                {pod.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="md:col-span-1 space-y-1">
-          <label className="text-[11px] text-slate-400 block">Corte (min)</label>
-          <input
-            type="number"
-            min={0}
-            max={120}
-            value={newAdOffsetMin}
-            onChange={(e) => setNewAdOffsetMin(Number(e.target.value) || 0)}
-            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-white"
-          />
-        </div>
-
-        <div className="md:col-span-2 flex items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+      {!readOnly && (
+        <form
+          onSubmit={handleAddBlock}
+          className="bg-[#111827] border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+        >
+          <div className="md:col-span-2 space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <label className="text-[11px] text-slate-400 block">Hora Inicio</label>
+              {lastBlockEndWithAds && (
+                <button
+                  type="button"
+                  onClick={() => setNewStartTime(lastBlockEndWithAds)}
+                  className="text-[10px] font-mono text-amber-400 hover:text-amber-300 whitespace-nowrap"
+                >
+                  Fin: {lastBlockEndWithAds.slice(0, 5)}
+                </button>
+              )}
+            </div>
             <input
-              type="checkbox"
-              checked={newIsFixed}
-              onChange={(e) => setNewIsFixed(e.target.checked)}
-              className="accent-amber-500 rounded"
+              type="text"
+              value={newStartTime}
+              onChange={(e) => setNewStartTime(e.target.value)}
+              placeholder="14:00:00"
+              className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
             />
-            Horario Fijo
-          </label>
-          <button
-            type="submit"
-            className="px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Agregar
-          </button>
-        </div>
-      </form>
+          </div>
 
-      {/* Collapsible Drag-and-Drop Catalog Strip */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80">
-          <button
-            type="button"
-            onClick={() => setCatalogOpen((v) => !v)}
-            className="flex items-center gap-2 text-xs font-semibold text-white hover:text-amber-300 transition-colors"
-          >
-            {catalogOpen ? (
-              <ChevronUp className="w-4 h-4 text-amber-400" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-amber-400" />
-            )}
-            <span>Arrastrar videos a la parrilla diaria</span>
-            <span className="font-mono text-[10px] text-slate-400 font-normal">
-              ({filteredCatalogMedia.length} disponibles)
-            </span>
-          </button>
+          <div className="md:col-span-2 space-y-1">
+            <label className="text-[11px] text-slate-400 block">Tipo de Contenido</label>
+            <select
+              value={newSourceKind}
+              onChange={(e) =>
+                handleSourceKindChange(e.target.value as 'media' | 'series' | 'playlist' | 'live')
+              }
+              className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+            >
+              <option value="media">Programa / Película</option>
+              <option value="series">Serie (Próx. Capítulo)</option>
+              <option value="playlist">Playlist Completa</option>
+              <option value="live">Señal EN VIVO (Misa / Cámara / SRT)</option>
+            </select>
+          </div>
 
-          {catalogOpen && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          {newSourceKind === 'live' ? (
+            <>
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[11px] text-slate-400 block">Título del Evento</label>
                 <input
                   type="text"
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="Buscar video..."
-                  className="bg-[#0B0F17] border border-slate-700 rounded-lg pl-8 pr-2.5 py-1 text-[11px] text-white w-44"
+                  value={newLiveTitle}
+                  onChange={(e) => setNewLiveTitle(e.target.value)}
+                  placeholder="Santa Misa EN VIVO"
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
                 />
               </div>
-              <select
-                value={catalogCatFilter}
-                onChange={(e) => setCatalogCatFilter(e.target.value)}
-                aria-label="Filtrar catálogo por categoría"
-                className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
-              >
-                <option value="all">Todas</option>
-                {mediaCategories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+              <div className="md:col-span-1 space-y-1">
+                <label className="text-[11px] text-slate-400 block">Input vMix</label>
+                <input
+                  type="text"
+                  value={newLiveInputRef}
+                  onChange={(e) => setNewLiveInputRef(e.target.value)}
+                  placeholder="1 o nombre"
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="md:col-span-1 space-y-1">
+                <label className="text-[11px] text-slate-400 block">Dur. (min)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={480}
+                  value={newLiveDurationMin}
+                  onChange={(e) => setNewLiveDurationMin(Number(e.target.value) || 60)}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[11px] text-slate-400 block">Retorno al Finalizar</label>
+                <select
+                  value={newLiveReturnMode}
+                  onChange={(e) => setNewLiveReturnMode(e.target.value as 'scheduled' | 'manual')}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                >
+                  <option value="scheduled">Automático por hora</option>
+                  <option value="manual">Manual (esperar operador)</option>
+                </select>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="md:col-span-3 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] text-slate-400 block">Elemento</label>
+                  {newSourceKind === 'media' && (
+                    <select
+                      value={newMediaCatFilter}
+                      onChange={(e) => handleLooseCatFilterChange(e.target.value)}
+                      aria-label="Filtrar por categoría"
+                      className="bg-[#0B0F17] border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300"
+                    >
+                      <option value="all">Todas las categorías</option>
+                      {mediaCategories.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <select
+                  value={newRefId}
+                  onChange={(e) => setNewRefId(e.target.value)}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                >
+                  {newSourceKind === 'media' &&
+                    filteredLooseMedia.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.title} ({formatDurationCompact(m.durationSec)})
+                      </option>
+                    ))}
+                  {newSourceKind === 'series' &&
+                    seriesList.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title} (Sig: E{(s.nextEpisodeIndex % Math.max(1, s.episodes.length)) + 1})
+                      </option>
+                    ))}
+                  {newSourceKind === 'playlist' &&
+                    playlists.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.mediaIds.length} items)
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[11px] text-slate-400 block">Tanda Publicitaria</label>
+                <select
+                  value={newAdPodId}
+                  onChange={(e) => setNewAdPodId(e.target.value)}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                >
+                  <option value="">Sin cortes</option>
+                  {adPods.map((pod) => (
+                    <option key={pod.id} value={pod.id}>
+                      {pod.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-1 space-y-1">
+                <label className="text-[11px] text-slate-400 block">Corte (min)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={newAdOffsetMin}
+                  onChange={(e) => setNewAdOffsetMin(Number(e.target.value) || 0)}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-white"
+                />
+              </div>
+            </>
+          )}
+
+          <div className="md:col-span-2 flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={newIsFixed}
+                onChange={(e) => setNewIsFixed(e.target.checked)}
+                className="accent-amber-500 rounded"
+              />
+              Horario Fijo
+            </label>
+            <button
+              type="submit"
+              className="px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Agregar
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Collapsible Drag-and-Drop Catalog Strip */}
+      {!readOnly && (
+        <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setCatalogOpen((v) => !v)}
+              className="flex items-center gap-2 text-xs font-semibold text-white hover:text-amber-300 transition-colors"
+            >
+              {catalogOpen ? (
+                <ChevronUp className="w-4 h-4 text-amber-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-amber-400" />
+              )}
+              <span>Arrastrar videos a la parrilla diaria</span>
+              <span className="font-mono text-[10px] text-slate-400 font-normal">
+                ({filteredCatalogMedia.length} disponibles)
+              </span>
+            </button>
+
+            {catalogOpen && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    placeholder="Buscar video..."
+                    className="bg-[#0B0F17] border border-slate-700 rounded-lg pl-8 pr-2.5 py-1 text-[11px] text-white w-44"
+                  />
+                </div>
+                <select
+                  value={catalogCatFilter}
+                  onChange={(e) => setCatalogCatFilter(e.target.value)}
+                  aria-label="Filtrar catálogo por categoría"
+                  className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="all">Todas</option>
+                  {mediaCategories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {catalogOpen && (
+            <div className="p-3">
+              {filteredCatalogMedia.length === 0 ? (
+                <div className="text-[11px] text-slate-500 text-center py-3">
+                  No hay videos que coincidan con el filtro actual.
+                </div>
+              ) : (
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {filteredCatalogMedia.slice(0, 40).map((m) => (
+                    <div
+                      key={m.id}
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggingMediaId(m.id);
+                        setDraggingBlockId(null);
+                        e.dataTransfer.setData('application/x-canalflow-media', m.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDragEnd={clearDragState}
+                      className={`shrink-0 w-52 bg-[#0B0F17] border rounded-lg px-2.5 py-2 flex items-center gap-2 cursor-grab active:cursor-grabbing transition-colors select-none ${
+                        draggingMediaId === m.id
+                          ? 'border-amber-500 bg-amber-950/20 opacity-75'
+                          : 'border-slate-800 hover:border-amber-500/60'
+                      }`}
+                    >
+                      <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-medium text-white truncate">{m.title}</div>
+                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                          {formatDurationCompact(m.durationSec)} · {getItemCategoryLabel(m)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void insertMediaIntoSchedule(m.id, null)}
+                        title={`Agregar "${m.title}" al final`}
+                        className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
-
-        {catalogOpen && (
-          <div className="p-3">
-            {filteredCatalogMedia.length === 0 ? (
-              <div className="text-[11px] text-slate-500 text-center py-3">
-                No hay videos que coincidan con el filtro actual.
-              </div>
-            ) : (
-              <div className="flex gap-2 overflow-x-auto pb-1">
-                {filteredCatalogMedia.slice(0, 40).map((m) => (
-                  <div
-                    key={m.id}
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggingMediaId(m.id);
-                      setDraggingBlockId(null);
-                      e.dataTransfer.setData('application/x-canalflow-media', m.id);
-                      e.dataTransfer.effectAllowed = 'copy';
-                    }}
-                    onDragEnd={clearDragState}
-                    className={`shrink-0 w-52 bg-[#0B0F17] border rounded-lg px-2.5 py-2 flex items-center gap-2 cursor-grab active:cursor-grabbing transition-colors select-none ${
-                      draggingMediaId === m.id
-                        ? 'border-amber-500 bg-amber-950/20 opacity-75'
-                        : 'border-slate-800 hover:border-amber-500/60'
-                    }`}
-                  >
-                    <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-medium text-white truncate">{m.title}</div>
-                      <div className="text-[10px] text-slate-400 font-mono truncate">
-                        {formatDurationCompact(m.durationSec)} · {getItemCategoryLabel(m)}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void insertMediaIntoSchedule(m.id, null)}
-                      title={`Agregar "${m.title}" al final`}
-                      className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Rundown Table (Drop Zone) */}
       <div
@@ -881,6 +1002,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
           isTableDropOver ? 'border-amber-500 ring-1 ring-amber-500/40' : 'border-slate-800'
         }`}
         onDragOver={(e) => {
+          if (readOnly) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = draggingBlockId ? 'move' : 'copy';
           if (!isTableDropOver) setIsTableDropOver(true);
@@ -892,6 +1014,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
           }
         }}
         onDrop={(e) => {
+          if (readOnly) return;
           e.preventDefault();
           const mediaId =
             e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
@@ -965,20 +1088,23 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                   return (
                     <tr
                       key={blk.id}
-                      draggable
+                      draggable={!readOnly}
                       onDragStart={(e) => {
+                        if (readOnly) return;
                         setDraggingBlockId(blk.id);
                         setDraggingMediaId(null);
                         e.dataTransfer.setData('application/x-canalflow-block-id', blk.id);
                         e.dataTransfer.effectAllowed = 'move';
                       }}
                       onDragOver={(e) => {
+                        if (readOnly) return;
                         e.preventDefault();
                         e.stopPropagation();
                         setIsTableDropOver(true);
                         if (dropTargetBlockId !== blk.id) setDropTargetBlockId(blk.id);
                       }}
                       onDrop={(e) => {
+                        if (readOnly) return;
                         e.preventDefault();
                         e.stopPropagation();
                         const mediaId =
@@ -998,8 +1124,12 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                         isDropRow ? 'border-t-2 border-t-amber-400 bg-amber-950/15' : ''
                       } ${draggingBlockId === blk.id ? 'opacity-50' : ''}`}
                     >
-                      <td className="py-3 pl-3 pr-1 text-slate-500 cursor-grab active:cursor-grabbing">
-                        <GripVertical className="w-3.5 h-3.5" />
+                      <td
+                        className={`py-3 pl-3 pr-1 text-slate-500 ${
+                          readOnly ? '' : 'cursor-grab active:cursor-grabbing'
+                        }`}
+                      >
+                        {!readOnly && <GripVertical className="w-3.5 h-3.5" />}
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-100 tabular-nums whitespace-nowrap">
                         {blk.startTime} <span className="text-slate-500">→</span> {endTimeWithAds}
@@ -1007,8 +1137,9 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                       <td className="py-3 px-4 whitespace-nowrap">
                         <button
                           type="button"
+                          disabled={readOnly}
                           onClick={() => void handleToggleFixed(blk.id)}
-                          className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors disabled:opacity-75 disabled:cursor-default ${
                             blk.isFixedTime ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
@@ -1026,11 +1157,21 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                         </button>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-medium text-white">{blk.title}</div>
+                        <div className="font-medium text-white flex items-center gap-2">
+                          <span>{blk.title}</span>
+                          {blk.sourceType === 'live' && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-600/20 border border-red-500/50 text-[10px] font-mono text-red-300 uppercase">
+                              <Radio className="w-2.5 h-2.5" />
+                              EN VIVO
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-400">{blk.subtitle}</div>
                       </td>
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-400 max-w-[220px] truncate">
-                        {blk.filePath}
+                        {blk.sourceType === 'live'
+                          ? `Input vMix: ${blk.liveInputRef || blk.vmixInputName || '1'}`
+                          : blk.filePath}
                       </td>
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-300">
                         {blk.adBreaks.length > 0
@@ -1049,14 +1190,16 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                           >
                             Emitir
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteBlock(blk.id)}
-                            aria-label={`Eliminar ${blk.title}`}
-                            className="p-1.5 text-slate-500 hover:text-red-400 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteBlock(blk.id)}
+                              aria-label={`Eliminar ${blk.title}`}
+                              className="p-1.5 text-slate-500 hover:text-red-400 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

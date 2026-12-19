@@ -1295,11 +1295,11 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
                   <option value="scroll">Marquesina continua (requiere recargar .xaml animado)</option>
                   <option value="rotate">Rotar titular completo</option>
                 </select>
-                <p className="text-[10px] text-slate-400">
+                <p className="text-[10px] text-slate-400 leading-relaxed">
                   {(config.tickerMotionMode || 'step') === 'scroll'
                     ? 'Después de actualizar o cambiar velocidad, vuelve a pulsar «Crear en vMix» (o descarga y recarga el .xaml) para cargar la animación corregida.'
                     : (config.tickerMotionMode || 'step') === 'step'
-                      ? 'Mueve el texto automáticamente desde CanalFlow usando SetText (funciona en cualquier XAML o GT Title de vMix HD 30 sin recargar el archivo).'
+                      ? 'Ahora avanza más rápido, sin acumular retrasos HTTP y con ancho exacto sincronizado con el .xaml para no cortar el texto. Para movimiento ultra fluido a 60 fps usa la pestaña «Browser Input (HTML5)».'
                       : 'Cambia un titular completo por vez cada varios segundos.'}
                 </p>
               </div>

@@ -1385,8 +1385,22 @@ export function useBroadcastStore() {
   );
 
   const exportWorkspaceBackup = useCallback((): string => {
+    let localPrefs: Record<string, unknown> | null = null;
+    try {
+      const raw = localStorage.getItem('canalflow_local_broadcast_prefs_v1');
+      if (raw) localPrefs = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Ignore
+    }
+    let graphicsCfg: Record<string, unknown> | null = null;
+    try {
+      const raw = localStorage.getItem('canalflow_graphics_ticker_cfg_v1');
+      if (raw) graphicsCfg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Ignore
+    }
     const payload = {
-      format: 'canalflow-backup-v1',
+      format: 'canalflow-backup-v2',
       exportedAt: new Date().toISOString(),
       stationName,
       mediaCategories,
@@ -1397,6 +1411,8 @@ export function useBroadcastStore() {
       dayTemplates,
       scheduleDays,
       vmixConfig,
+      localPrefs,
+      graphicsConfig: graphicsCfg,
     };
     return JSON.stringify(payload, null, 2);
   }, [
@@ -1414,7 +1430,10 @@ export function useBroadcastStore() {
   const importWorkspaceBackup = useCallback(
     async (rawJson: string): Promise<{ ok: boolean; message: string }> => {
       try {
-        const parsed = JSON.parse(rawJson) as Partial<LocalWorkspaceSnapshot>;
+        const parsed = JSON.parse(rawJson) as Partial<LocalWorkspaceSnapshot> & {
+          localPrefs?: Record<string, unknown>;
+          graphicsConfig?: Record<string, unknown>;
+        };
         if (!parsed || !Array.isArray(parsed.mediaItems) || !parsed.vmixConfig) {
           return { ok: false, message: 'El archivo no tiene el formato de respaldo CanalFlow válido.' };
         }
@@ -1433,6 +1452,21 @@ export function useBroadcastStore() {
           ownerId: activeOwnerId,
         };
 
+        if (parsed.localPrefs && typeof parsed.localPrefs === 'object') {
+          try {
+            localStorage.setItem('canalflow_local_broadcast_prefs_v1', JSON.stringify(parsed.localPrefs));
+          } catch {
+            // Ignore
+          }
+        }
+        if (parsed.graphicsConfig && typeof parsed.graphicsConfig === 'object') {
+          try {
+            localStorage.setItem('canalflow_graphics_ticker_cfg_v1', JSON.stringify(parsed.graphicsConfig));
+          } catch {
+            // Ignore
+          }
+        }
+
         setStationName(nextStation);
         setMediaCategories(nextCategories);
         setMediaItems(nextMedia);
@@ -1443,9 +1477,151 @@ export function useBroadcastStore() {
         setScheduleDays(nextDays);
         await saveVmixConfig(nextVmix);
 
+        if (isCloudActive && user) {
+          const ops: { ref: ReturnType<typeof doc>; data: Record<string, unknown> }[] = [
+            {
+              ref: doc(db, 'users', user.uid),
+              data: {
+                stationName: nextStation,
+                mediaCategories: nextCategories.slice(0, 40),
+                updatedAt: serverTimestamp(),
+              },
+            },
+          ];
+
+          nextMedia.forEach((item) => {
+            if (!item?.id) return;
+            ops.push({
+              ref: doc(db, 'users', user.uid, 'mediaItems', item.id),
+              data: {
+                ownerId: user.uid,
+                title: String(item.title || 'Sin título').slice(0, 120),
+                category: item.category,
+                categoryLabel: String(item.categoryLabel || '').slice(0, 60),
+                filePath: String(item.filePath || '').slice(0, 300),
+                durationSec: Math.max(1, Math.min(86400, Math.round(Number(item.durationSec) || 60))),
+                vmixInputName: String(item.vmixInputName || '').slice(0, 100),
+                allowAdInterrupt: Boolean(item.allowAdInterrupt),
+                isDailyReplaceable: Boolean(item.isDailyReplaceable),
+                dailyWatchFolder: String(item.dailyWatchFolder || '').slice(0, 300),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          });
+
+          nextSeries.forEach((s) => {
+            if (!s?.id) return;
+            ops.push({
+              ref: doc(db, 'users', user.uid, 'series', s.id),
+              data: {
+                ownerId: user.uid,
+                title: String(s.title || '').slice(0, 120),
+                synopsis: String(s.synopsis || '').slice(0, 400),
+                airDays: (s.airDays || []).slice(0, 7),
+                nextEpisodeIndex: Math.max(0, Math.min(1000, Math.round(s.nextEpisodeIndex || 0))),
+                episodes: (s.episodes || []).slice(0, 400),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          });
+
+          nextPlaylists.forEach((p) => {
+            if (!p?.id) return;
+            ops.push({
+              ref: doc(db, 'users', user.uid, 'playlists', p.id),
+              data: {
+                ownerId: user.uid,
+                name: String(p.name || '').slice(0, 100),
+                mode: p.mode === 'shuffle' ? 'shuffle' : 'sequential',
+                mediaIds: (p.mediaIds || []).slice(0, 200),
+                targetSlotStart: String(p.targetSlotStart || '00:00').slice(0, 8),
+                targetSlotEnd: String(p.targetSlotEnd || '23:59').slice(0, 8),
+                cutMode: p.cutMode === 'hard_cut' ? 'hard_cut' : 'finish_current',
+                isFillerOnly: Boolean(p.isFillerOnly),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          });
+
+          nextPods.forEach((pod) => {
+            if (!pod?.id) return;
+            ops.push({
+              ref: doc(db, 'users', user.uid, 'adPods', pod.id),
+              data: {
+                ownerId: user.uid,
+                name: String(pod.name || '').slice(0, 100),
+                introMediaId: String(pod.introMediaId || '').slice(0, 128),
+                outroMediaId: String(pod.outroMediaId || '').slice(0, 128),
+                spotIds: (pod.spotIds || []).slice(0, 50),
+                prerollOverlapSec: Math.max(0, Math.min(15, Math.round(pod.prerollOverlapSec || 0))),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          });
+
+          nextTemplates.forEach((tpl) => {
+            if (!tpl?.id) return;
+            ops.push({
+              ref: doc(db, 'users', user.uid, 'dayTemplates', tpl.id),
+              data: {
+                ownerId: user.uid,
+                name: String(tpl.name || '').slice(0, 100),
+                daysOfWeek: (tpl.daysOfWeek || []).slice(0, 7),
+                slots: (tpl.slots || []).slice(0, 40),
+                adWindows: (tpl.adWindows || []).slice(0, 20),
+                autoFillPlaylistId: String(tpl.autoFillPlaylistId || '').slice(0, 128),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          });
+
+          nextDays.forEach((day) => {
+            if (!day?.dateKey) return;
+            const capped = (day.blocks || []).slice(0, 250);
+            ops.push({
+              ref: doc(db, 'users', user.uid, 'scheduleDays', day.dateKey),
+              data: {
+                ownerId: user.uid,
+                dateKey: day.dateKey,
+                blocks: capped,
+                totalDurationSec: Math.max(
+                  0,
+                  Math.min(172800, capped.reduce((acc, b) => acc + Math.round(b.durationSec || 0), 0))
+                ),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          });
+
+          // Commit in chunks safely below Firestore's 500-op batch limit
+          const chunkSize = 350;
+          for (let i = 0; i < ops.length; i += chunkSize) {
+            const slice = ops.slice(i, i + chunkSize);
+            const batch = writeBatch(db);
+            slice.forEach((op, idx) => {
+              if (i === 0 && idx === 0) {
+                batch.update(op.ref, op.data);
+              } else {
+                batch.set(op.ref, op.data, { merge: true });
+              }
+            });
+            try {
+              await batch.commit();
+            } catch (err) {
+              handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/backupImport`);
+            }
+          }
+        }
+
         return {
           ok: true,
-          message: `Respaldo restaurado: ${nextMedia.length} archivos, ${nextSeries.length} series, ${nextDays.length} días.`,
+          message: `Respaldo restaurado${isCloudActive && user ? ' y guardado en la nube' : ''}: ${nextMedia.length} archivos, ${nextSeries.length} series, ${nextDays.length} días.`,
         };
       } catch (err) {
         return {
@@ -1454,7 +1630,7 @@ export function useBroadcastStore() {
         };
       }
     },
-    [activeOwnerId, saveVmixConfig, stationName, vmixConfig]
+    [activeOwnerId, isCloudActive, saveVmixConfig, stationName, user, vmixConfig]
   );
 
   const applyCatholicPreset = useCallback(

@@ -7,11 +7,13 @@ import {
   ClipboardCheck,
   Film,
   ListMusic,
+  Lock,
   Megaphone,
   Pencil,
   Radio,
   Rss,
   Tv,
+  Unlock,
   X,
 } from 'lucide-react';
 import { AppSection, VmixConfig } from '../types/broadcast';
@@ -28,6 +30,8 @@ interface SidebarProps {
   vmixConfig: VmixConfig;
   vmixConnected: boolean;
   onOpenVmixModal: () => void;
+  operatorLocked?: boolean;
+  onToggleOperatorLock?: () => void;
 }
 
 const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -53,6 +57,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   vmixConfig,
   vmixConnected,
   onOpenVmixModal,
+  operatorLocked = false,
+  onToggleOperatorLock,
 }) => {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(stationName);
@@ -145,7 +151,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Navigation Links */}
         <nav className="p-3 space-y-1" aria-label="Secciones del automatizador">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter(
+            (item) => !operatorLocked || item.id === 'master' || item.id === 'schedule' || item.id === 'asrun'
+          ).map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -169,8 +177,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </nav>
       </div>
 
-      {/* vMix Connection Summary Button */}
-      <div className="p-3 border-t border-slate-800/80">
+      {/* Operator Mode & vMix Connection Summary */}
+      <div className="p-3 border-t border-slate-800/80 space-y-2">
+        {onToggleOperatorLock && (
+          <button
+            type="button"
+            onClick={onToggleOperatorLock}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium border transition-colors ${
+              operatorLocked
+                ? 'bg-amber-950/40 border-amber-600/60 text-amber-200'
+                : 'bg-[#111827] hover:bg-slate-800/80 border-slate-800 text-slate-300'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              {operatorLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-slate-400" />}
+              {operatorLocked ? 'Cabina Protegida' : 'Modo Administrador'}
+            </span>
+            <span className="text-[10px] font-mono opacity-80">
+              {operatorLocked ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onOpenVmixModal}

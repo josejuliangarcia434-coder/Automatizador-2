@@ -45,10 +45,15 @@ import {
 } from './utils/vmixApi';
 import {
   buildNativeXamlTitle,
+  computeTickerLayoutMetrics,
   getPngFilename,
   getXamlFilename,
   renderOverlayPngDataUrl,
 } from './utils/vmixNativeAssets';
+import {
+  loadLocalBroadcastPrefs,
+  saveLocalBroadcastPrefs,
+} from './utils/operatorPrefs';
 
 const DAILY_REFRESH_KEY = 'canalflow_last_daily_refresh_date_v1';
 
@@ -60,7 +65,37 @@ function BroadcastWorkspace() {
   const [instantDayTab, setInstantDayTab] = useState<'now' | 'calendar'>('now');
   const [instantDayDateKey, setInstantDayDateKey] = useState<string>(() => getDateKey(new Date()));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [operatorLocked, setOperatorLocked] = useState<boolean>(
+    () => loadLocalBroadcastPrefs().operatorModeLocked
+  );
+  const [bridgeWarning, setBridgeWarning] = useState<string | null>(null);
   const dailyRefreshInFlightRef = useRef(false);
+
+  const handleToggleOperatorLock = useCallback(() => {
+    setOperatorLocked((prev) => {
+      const next = !prev;
+      const cur = loadLocalBroadcastPrefs();
+      saveLocalBroadcastPrefs({ ...cur, operatorModeLocked: next });
+      if (next && activeSection !== 'master' && activeSection !== 'schedule' && activeSection !== 'asrun') {
+        setActiveSection('master');
+      }
+      return next;
+    });
+  }, [activeSection]);
+
+  useEffect(() => {
+    const desktop = (
+      window as unknown as {
+        canalflowDesktop?: {
+          getBridgeStatus?: () => Promise<{ ok: boolean; port: number; error: string | null }>;
+        };
+      }
+    ).canalflowDesktop;
+    if (!desktop?.getBridgeStatus) return;
+    void desktop.getBridgeStatus().then((st) => {
+      if (st && !st.ok && st.error) setBridgeWarning(st.error);
+    });
+  }, []);
 
   const openInstantModal = (tab: 'now' | 'calendar' = 'now', dateKey?: string) => {
     setInstantDayTab(tab);
@@ -158,6 +193,7 @@ function BroadcastWorkspace() {
   const prevAdBreakActiveRef = useRef<boolean>(false);
   const prevPlayoutDateKeyRef = useRef<string>('');
   const tickerStepOffsetRef = useRef<number>(0);
+  const tickerStepInFlightRef = useRef<boolean>(false);
   const tickerRotateIdxRef = useRef<number>(0);
   const lastTickerPushedKeyRef = useRef<string>('');
   const lastTickerPushedTextRef = useRef<string>('');
@@ -548,11 +584,12 @@ function BroadcastWorkspace() {
         tickerRotateIdxRef.current = 0;
         lastTickerPushedTextRef.current = '';
       }
+      const initialWinLen = computeTickerLayoutMetrics(graphicsConfig).stepWinChars;
       const initialTickerText =
         motionMode === 'scroll'
           ? tickerMarqueeText
           : motionMode === 'step'
-            ? (tickerMarqueeText + tickerMarqueeText).slice(0, 96)
+            ? (tickerMarqueeText + tickerMarqueeText).slice(0, initialWinLen)
             : tickerRotationItems[0] || '';
       const res = await dispatchVmixOverlay(
         'Ticker RSS',
@@ -934,29 +971,35 @@ function BroadcastWorkspace() {
       return () => window.clearInterval(clockTimer);
     }
 
-    // 2) Guaranteed step-scroll driven by CanalFlow via SetText (works on ANY static vMix XAML/GT title)
+    // 2) Fast, non-clipping step-scroll driven by CanalFlow via SetText with in-flight guard
     if (isTitle && tickerMotionMode === 'step') {
       pushBadgeAndClock();
-      const winLen = 96;
+      const speedNorm = Math.max(25, Math.min(180, Number(graphicsConfig.tickerSpeedSec) || 65));
+      const stepChars = speedNorm <= 45 ? 4 : speedNorm <= 80 ? 3 : 2;
+      const stepMs = Math.max(70, Math.min(240, Math.round(speedNorm * 1.45)));
       const pushStep = () => {
+        if (tickerStepInFlightRef.current) return;
         const cfg = graphicsConfigRef.current;
         const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
         if (!targetField) return;
+        const winLen = computeTickerLayoutMetrics(cfg).stepWinChars;
         const base = tickerMarqueeTextRef.current || 'Señal en vivo · Noticias católicas';
         const doubled = base + base;
         const safeOffset = tickerStepOffsetRef.current % Math.max(1, base.length);
         const slice = doubled.slice(safeOffset, safeOffset + winLen);
-        tickerStepOffsetRef.current = (safeOffset + 2) % Math.max(1, base.length);
-        void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, slice);
+        tickerStepOffsetRef.current = (safeOffset + stepChars) % Math.max(1, base.length);
+        tickerStepInFlightRef.current = true;
+        void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, slice).finally(() => {
+          tickerStepInFlightRef.current = false;
+        });
       };
       pushStep();
-      const speedNorm = Math.max(25, Math.min(180, Number(graphicsConfig.tickerSpeedSec) || 65));
-      const stepMs = Math.max(130, Math.min(420, Math.round(speedNorm * 2.8)));
       const stepTimer = window.setInterval(pushStep, stepMs);
       const clockTimer = window.setInterval(pushBadgeAndClock, 30_000);
       return () => {
         window.clearInterval(stepTimer);
         window.clearInterval(clockTimer);
+        tickerStepInFlightRef.current = false;
       };
     }
 
@@ -1331,6 +1374,8 @@ function BroadcastWorkspace() {
             vmixConfig={store.vmixConfig}
             vmixConnected={engine.vmixStatus.connected}
             onOpenVmixModal={() => setVmixModalOpen(true)}
+            operatorLocked={operatorLocked}
+            onToggleOperatorLock={handleToggleOperatorLock}
           />
         </div>
 
@@ -1354,6 +1399,8 @@ function BroadcastWorkspace() {
                 setMobileMenuOpen(false);
                 setVmixModalOpen(true);
               }}
+              operatorLocked={operatorLocked}
+              onToggleOperatorLock={handleToggleOperatorLock}
             />
           </div>
         )}
@@ -1385,6 +1432,9 @@ function BroadcastWorkspace() {
               )}
               {store.syncError && (
                 <span className="text-red-400 ml-2">{store.syncError}</span>
+              )}
+              {bridgeWarning && (
+                <span className="text-amber-300 ml-2">Puente local: {bridgeWarning}</span>
               )}
             </div>
 
@@ -1463,6 +1513,7 @@ function BroadcastWorkspace() {
               onSendBlockOnAir={handleSendBlockFromGrid}
               onOpenInstantDay={() => openInstantModal('now')}
               onOpenCalendarPlanner={(dateKey) => openInstantModal('calendar', dateKey)}
+              readOnly={operatorLocked}
             />
           )}
 

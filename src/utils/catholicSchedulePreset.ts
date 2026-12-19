@@ -502,7 +502,7 @@ export function buildCatholicSchedulePreset(ownerId: string): CatholicPresetBund
     {
       id: 'sl_cat_arturo_am',
       startTime: '10:00',
-      endTime: '12:00',
+      endTime: '11:00',
       type: 'fixed_media' as const,
       isFixedTime: true,
       refId: 'med_cat_arturo_cornejo',
@@ -531,6 +531,7 @@ export function buildCatholicSchedulePreset(ownerId: string): CatholicPresetBund
     {
       id: 'sl_cat_cinco_min',
       startTime: '12:30',
+      endTime: '12:35',
       type: 'fixed_media' as const,
       isFixedTime: true,
       refId: 'med_cat_cinco_min',
@@ -550,7 +551,7 @@ export function buildCatholicSchedulePreset(ownerId: string): CatholicPresetBund
     {
       id: 'sl_cat_coronilla',
       startTime: '15:15',
-      endTime: '16:00',
+      endTime: '15:40',
       type: 'fixed_media' as const,
       isFixedTime: true,
       refId: 'med_cat_coronilla',
@@ -560,7 +561,7 @@ export function buildCatholicSchedulePreset(ownerId: string): CatholicPresetBund
     {
       id: 'sl_cat_salvador_pm',
       startTime: '16:00',
-      endTime: '17:45',
+      endTime: '17:00',
       type: 'fixed_media' as const,
       isFixedTime: true,
       refId: 'med_cat_salvador_gomez',
@@ -590,7 +591,7 @@ export function buildCatholicSchedulePreset(ownerId: string): CatholicPresetBund
     {
       id: 'sl_cat_arturo_pm',
       startTime: '18:30',
-      endTime: '20:00',
+      endTime: '19:30',
       type: 'fixed_media' as const,
       isFixedTime: true,
       refId: 'med_cat_arturo_cornejo',
