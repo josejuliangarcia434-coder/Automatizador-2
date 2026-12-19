@@ -28,6 +28,7 @@ import {
   VmixStatusResponse,
 } from '../utils/vmixApi';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
+import { selectTrafficSpotsForBreak, TrafficConfig } from '../utils/trafficConfig';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
@@ -38,6 +39,7 @@ interface UsePlayoutEngineProps {
   adPods: AdPod[];
   seriesList: Series[];
   vmixConfig: VmixConfig;
+  trafficConfig?: TrafficConfig;
   onAdvanceSeriesEpisode: (seriesId: string, nextIdx: number) => void;
   onDailyRefreshCheck?: (now: Date) => void;
 }
@@ -111,6 +113,7 @@ export function usePlayoutEngine({
   adPods,
   seriesList,
   vmixConfig,
+  trafficConfig,
   onAdvanceSeriesEpisode,
   onDailyRefreshCheck,
 }: UsePlayoutEngineProps) {
@@ -719,69 +722,114 @@ export function usePlayoutEngine({
 
   // Trigger Commercial Break Mid-Program: uses existing VideoList if present, otherwise AddInput per spot
   const triggerAdBreak = useCallback(
-    async (podId: string, cueId?: string, maxSpotsOverride?: number) => {
+    async (
+      podId: string,
+      cueId?: string,
+      maxSpotsOverride?: number,
+      resolvedSpotIds?: string[]
+    ) => {
       if (!currentBlock) return;
       if (playout.interruptedProgram || adTriggerLockRef.current || resumeLockRef.current) return;
 
       const pod = adPods.find((p) => p.id === podId) || adPods[0];
       if (!pod) return;
 
-      const mediaMap = new Map(mediaItems.map((m) => [m.id, m]));
-      const adQueue: InterruptedProgramState['adQueue'] = [];
-
-      const intro = mediaMap.get(pod.introMediaId);
-      if (intro) {
-        adQueue.push({
-          id: intro.id,
-          title: intro.title,
-          filePath: intro.filePath,
-          durationSec: intro.durationSec,
-          role: 'intro',
-        });
-      }
-
-      const validSpotIds = pod.spotIds.filter((sId) => mediaMap.has(sId));
-      const limit =
-        maxSpotsOverride && maxSpotsOverride > 0
-          ? Math.min(maxSpotsOverride, validSpotIds.length)
-          : validSpotIds.length;
       const startCursor = spotRotationCursorRef.current[pod.id] || 0;
-      const selectedSpotIds: string[] = [];
-      if (validSpotIds.length > 0) {
-        for (let i = 0; i < limit; i++) {
-          selectedSpotIds.push(validSpotIds[(startCursor + i) % validSpotIds.length]);
-        }
-        spotRotationCursorRef.current[pod.id] = (startCursor + limit) % validSpotIds.length;
-      }
+      const adQueue: InterruptedProgramState['adQueue'] = [];
+      let trafficWarnings: string[] = [];
 
-      selectedSpotIds.forEach((sId) => {
-        const spot = mediaMap.get(sId);
-        if (spot) {
+      if (trafficConfig) {
+        // Build today's play count map by mediaId using As-Run history
+        const pathToId = new Map<string, string>();
+        mediaItems.forEach((m) => pathToId.set(m.filePath.trim().toLowerCase(), m.id));
+        const spotPlaysByMediaId: Record<string, number> = {};
+        for (const entry of asRunLogs) {
+          if (entry.dateKey !== playout.dateKey || entry.eventType !== 'AD_SPOT_AIRED') continue;
+          const mId = pathToId.get(entry.filePath.trim().toLowerCase());
+          if (mId) spotPlaysByMediaId[mId] = (spotPlaysByMediaId[mId] || 0) + 1;
+        }
+
+        const selection = selectTrafficSpotsForBreak({
+          pod,
+          mediaItems,
+          trafficConfig,
+          dateKey: playout.dateKey,
+          spotPlaysByMediaId,
+          spotCursor: startCursor,
+          maxSpotsOverride,
+          forcedSpotIds: resolvedSpotIds,
+          includeBumpers: true,
+        });
+        spotRotationCursorRef.current[pod.id] = selection.nextCursor;
+        trafficWarnings = selection.warnings;
+        selection.queue.forEach((item) => {
           adQueue.push({
-            id: spot.id,
-            title: spot.title,
-            filePath: spot.filePath,
-            durationSec: spot.durationSec,
-            role: 'spot',
+            id: item.id,
+            title: item.title,
+            filePath: item.filePath,
+            durationSec: item.durationSec,
+            role: item.role,
+          });
+        });
+      } else {
+        const mediaMap = new Map(mediaItems.map((m) => [m.id, m]));
+        const intro = mediaMap.get(pod.introMediaId);
+        if (intro) {
+          adQueue.push({
+            id: intro.id,
+            title: intro.title,
+            filePath: intro.filePath,
+            durationSec: intro.durationSec,
+            role: 'intro',
           });
         }
-      });
-
-      const outro = mediaMap.get(pod.outroMediaId);
-      if (outro) {
-        adQueue.push({
-          id: outro.id,
-          title: outro.title,
-          filePath: outro.filePath,
-          durationSec: outro.durationSec,
-          role: 'outro',
+        const validSpotIds =
+          resolvedSpotIds && resolvedSpotIds.length > 0
+            ? resolvedSpotIds.filter((sId) => mediaMap.has(sId))
+            : pod.spotIds.filter((sId) => mediaMap.has(sId));
+        const limit =
+          maxSpotsOverride && maxSpotsOverride > 0
+            ? Math.min(maxSpotsOverride, validSpotIds.length)
+            : validSpotIds.length;
+        const selectedSpotIds: string[] = [];
+        if (validSpotIds.length > 0) {
+          for (let i = 0; i < limit; i++) {
+            selectedSpotIds.push(validSpotIds[(startCursor + i) % validSpotIds.length]);
+          }
+          spotRotationCursorRef.current[pod.id] = (startCursor + limit) % validSpotIds.length;
+        }
+        selectedSpotIds.forEach((sId) => {
+          const spot = mediaMap.get(sId);
+          if (spot) {
+            adQueue.push({
+              id: spot.id,
+              title: spot.title,
+              filePath: spot.filePath,
+              durationSec: spot.durationSec,
+              role: 'spot',
+            });
+          }
         });
+        const outro = mediaMap.get(pod.outroMediaId);
+        if (outro) {
+          adQueue.push({
+            id: outro.id,
+            title: outro.title,
+            filePath: outro.filePath,
+            durationSec: outro.durationSec,
+            role: 'outro',
+          });
+        }
+      }
+
+      if (trafficWarnings.length > 0) {
+        appendLog('Tráfico TV', { Pod: pod.name }, true, trafficWarnings.join(' · '));
       }
 
       if (adQueue.length === 0) {
         setPlayout((prev) => ({
           ...prev,
-          lastError: `La tanda "${pod.name}" no tiene spots asignados.`,
+          lastError: `La tanda "${pod.name}" no tiene spots elegibles hoy.`,
         }));
         return;
       }
@@ -937,11 +985,14 @@ export function usePlayoutEngine({
       adPods,
       appendAsRun,
       appendLog,
+      asRunLogs,
       currentBlock,
       dispatchVmix,
       mediaItems,
+      playout.dateKey,
       playout.elapsedSec,
       playout.interruptedProgram,
+      trafficConfig,
       vmixConfig,
     ]
   );
@@ -1384,7 +1435,12 @@ export function usePlayoutEngine({
       if (dueCue && activeBlk.allowAdInterrupt && !adTriggerLockRef.current) {
         triggeredCueIdsRef.current.add(dueCue.id);
         setPlayout((curr) => ({ ...curr, elapsedSec: nextElapsed }));
-        void triggerAdBreak(dueCue.adPodId, dueCue.id, dueCue.maxSpots);
+        void triggerAdBreak(
+          dueCue.adPodId,
+          dueCue.id,
+          dueCue.maxSpots,
+          dueCue.resolvedSpotIds
+        );
         return;
       }
 

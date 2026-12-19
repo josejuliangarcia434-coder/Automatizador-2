@@ -35,6 +35,8 @@ import {
   generateScheduleRange,
   SmartCustomSlotInput,
 } from '../utils/autoScheduler';
+import { STANDARD_CLOCK_WHEEL, TV_DAYPARTS } from '../utils/broadcastAudit';
+import { TrafficConfig } from '../utils/trafficConfig';
 import {
   isElectronDesktop,
   ScannedMediaFile,
@@ -70,6 +72,7 @@ interface AutoSchedulerViewProps {
   playlists: Playlist[];
   adPods: AdPod[];
   existingDays?: ScheduleDay[];
+  trafficConfig?: TrafficConfig;
   onSaveTemplate: (tpl: DayTemplate, isNew: boolean) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onSaveGeneratedDays: (
@@ -127,6 +130,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   playlists,
   adPods,
   existingDays = [],
+  trafficConfig,
   onSaveTemplate,
   onDeleteTemplate,
   onSaveGeneratedDays,
@@ -708,6 +712,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         seriesList,
         playlists: Array.from(plMap.values()),
         adPods: Array.from(podMap.values()),
+        trafficConfig,
         advanceSeriesCursors: advanceSeries,
         dayEndLimit: respectBroadcastEnd ? broadcastEnd : undefined,
         forcedTemplateId: forcedTemplateId === builtTpl.id ? builtTpl.id : undefined,
@@ -779,6 +784,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         seriesList,
         playlists,
         adPods,
+        trafficConfig,
         advanceSeriesCursors: advanceSeries,
         dayEndLimit: respectBroadcastEnd ? broadcastEnd : undefined,
         forcedTemplateId: forcedTemplateId || undefined,
@@ -3159,6 +3165,63 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      {/* 24/7 TV Clock Wheel & Dayparts Reference */}
+      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
+        <div>
+          <h2 className="font-display text-sm font-semibold text-white">
+            Estructura Estándar de Emisión 24/7 (Reloj de la Hora y Franjas TV)
+          </h2>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Referencia de programación continua usada por canales de televisión para mantener ritmo, pausas equilibradas y continuidad.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <div className="text-[11px] font-medium text-slate-300">Reloj de la Hora (60 min)</div>
+          <div className="grid grid-cols-3 sm:grid-cols-9 gap-1.5">
+            {STANDARD_CLOCK_WHEEL.map((slot) => {
+              const colorClass =
+                slot.kind === 'ident'
+                  ? 'border-sky-500/40 bg-sky-950/30 text-sky-300'
+                  : slot.kind === 'ads'
+                    ? 'border-amber-500/40 bg-amber-950/30 text-amber-300'
+                    : slot.kind === 'promo'
+                      ? 'border-violet-500/40 bg-violet-950/30 text-violet-300'
+                      : 'border-emerald-500/30 bg-emerald-950/20 text-emerald-300';
+              return (
+                <div
+                  key={`${slot.minuteStart}-${slot.minuteEnd}`}
+                  className={`border rounded-lg p-2 text-[10px] space-y-0.5 ${colorClass}`}
+                >
+                  <div className="font-mono font-semibold">
+                    :{String(slot.minuteStart).padStart(2, '0')}–:{String(slot.minuteEnd).padStart(2, '0')}
+                  </div>
+                  <div className="text-slate-200 leading-tight">{slot.label}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {TV_DAYPARTS.map((dp) => (
+            <div
+              key={dp.id}
+              className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white">{dp.label}</span>
+                <span className="font-mono text-amber-300">
+                  {String(Math.floor(dp.startSec / 3600)).padStart(2, '0')}:00–
+                  {String(Math.floor(dp.endSec / 3600)).padStart(2, '0')}:00
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">{dp.roleHint}</div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

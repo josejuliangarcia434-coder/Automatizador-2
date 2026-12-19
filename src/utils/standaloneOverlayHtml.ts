@@ -1,20 +1,17 @@
 /**
  * Zero-dependency, guaranteed-transparent HTML5 broadcast overlay generator
- * designed specifically for vMix Web Browser Input (no React/Tailwind/external
- * font dependency so it loads instantly and offline inside vMix).
+ * for vMix Web Browser Input supporting ONLY "Estás viendo" (now) and
+ * "A continuación" (next).
  */
-export function buildStandaloneOverlayHtml(
-  mode: 'ticker' | 'now' | 'next' | 'all'
-): string {
-  const safeMode =
-    mode === 'ticker' || mode === 'now' || mode === 'next' ? mode : 'all';
+export function buildStandaloneOverlayHtml(mode: 'now' | 'next' | 'all'): string {
+  const safeMode = mode === 'now' || mode === 'next' ? mode : 'all';
 
   return `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>CanalFlow Overlay - ${safeMode}</title>
+<title>CanalFlow Rótulos - ${safeMode}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   :root, html, body {
@@ -84,73 +81,8 @@ export function buildStandaloneOverlayHtml(
     text-overflow: ellipsis;
   }
 
-  #nowCard { left: 48px; bottom: ${safeMode === 'now' ? '56px' : '96px'}; }
-  #nextCard { ${safeMode === 'next' ? 'left: 48px; bottom: 56px;' : 'right: 48px; bottom: 96px;'} }
-
-  #tickerBar {
-    position: absolute;
-    left: 0; right: 0; bottom: 0;
-    display: flex;
-    align-items: stretch;
-    border-top: 3px solid #D97706;
-    background: #0B1220;
-    box-shadow: 0 -8px 28px rgba(0,0,0,0.45);
-    opacity: 0;
-    transform: translateY(100%);
-    transition: opacity 0.3s ease, transform 0.3s ease;
-    height: 54px;
-  }
-  #tickerBar.visible { opacity: 1; transform: translateY(0); }
-  #tickerBadge {
-    padding: 0 22px;
-    display: flex;
-    align-items: center;
-    background: #D97706;
-    color: #fff;
-    font-weight: 800;
-    font-size: 15px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  #tickerViewport {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    position: relative;
-  }
-  #tickerTrack {
-    display: inline-flex;
-    align-items: center;
-    white-space: nowrap;
-    width: max-content;
-    font-weight: 600;
-    font-size: 24px;
-    color: #F8FAFC;
-    animation: cfScroll 65s linear infinite;
-    will-change: transform;
-  }
-  #tickerTrack span { padding-right: 72px; flex-shrink: 0; }
-  #tickerClock {
-    padding: 0 22px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-family: Consolas, "Courier New", monospace;
-    font-size: 22px;
-    font-weight: 700;
-    color: #F8FAFC;
-    background: rgba(0,0,0,0.32);
-    border-left: 1px solid rgba(255,255,255,0.16);
-    flex-shrink: 0;
-  }
-  @keyframes cfScroll {
-    0% { transform: translate3d(0,0,0); }
-    100% { transform: translate3d(-50%,0,0); }
-  }
+  #nowCard { left: 48px; bottom: 56px; }
+  #nextCard { ${safeMode === 'next' ? 'left: 48px; bottom: 56px;' : 'right: 48px; bottom: 56px;'} }
 </style>
 </head>
 <body>
@@ -175,17 +107,6 @@ export function buildStandaloneOverlayHtml(
       <div id="nextSub" class="card-sub"></div>
     </div>
   </div>
-
-  <div id="tickerBar">
-    <div id="tickerBadge">NOTICIAS CATÓLICAS</div>
-    <div id="tickerViewport">
-      <div id="tickerTrack">
-        <span id="t1">Conectando con CanalFlow...</span>
-        <span id="t2" aria-hidden="true">Conectando con CanalFlow...</span>
-      </div>
-    </div>
-    <div id="tickerClock">00:00</div>
-  </div>
 </div>
 <script>
 (function(){
@@ -200,23 +121,6 @@ export function buildStandaloneOverlayHtml(
   const elNextTime = document.getElementById('nextTime');
   const elNextTitle = document.getElementById('nextTitle');
   const elNextSub = document.getElementById('nextSub');
-  const elTicker = document.getElementById('tickerBar');
-  const elBadge = document.getElementById('tickerBadge');
-  const elTrack = document.getElementById('tickerTrack');
-  const elT1 = document.getElementById('t1');
-  const elT2 = document.getElementById('t2');
-  const elClock = document.getElementById('tickerClock');
-
-  let lastText = '';
-  let lastSpeed = 0;
-
-  function pad(n){ return n < 10 ? '0' + n : '' + n; }
-  function updateClock(){
-    const d = new Date();
-    elClock.textContent = pad(d.getHours()) + ':' + pad(d.getMinutes());
-  }
-  updateClock();
-  setInterval(updateClock, 1000);
 
   function hexAlpha(hex, alpha){
     if (!hex || typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex)) return 'rgba(11,18,32,' + alpha + ')';
@@ -241,61 +145,23 @@ export function buildStandaloneOverlayHtml(
     const cfg = (payload && payload.config) || {};
     const live = (payload && payload.snapshot) || {};
     applyKeyBackground(cfg.overlayKeyMode);
-    const bg = cfg.tickerBgColor || '#0B1220';
-    const accent = cfg.tickerAccentColor || '#D97706';
-    const txt = cfg.tickerTextColor || '#F8FAFC';
-    const fontSize = Math.max(14, Math.min(40, Number(cfg.tickerFontSizePx) || 22));
-    const speed = Math.max(20, Math.min(240, Number(cfg.tickerSpeedSec) || 65));
-    const sep = cfg.tickerSeparator || '   \\u2726   ';
-
-    // Ticker
-    const tickerOn = (MODE === 'ticker' || MODE === 'all') &&
-      (live.tickerVisible !== undefined ? Boolean(live.tickerVisible) : (cfg.tickerEnabled !== false));
-    elTicker.classList.toggle('visible', tickerOn);
-    elTicker.style.background = bg;
-    elTicker.style.borderTopColor = accent;
-    elTicker.style.height = Math.max(46, Math.round(fontSize * 2.25)) + 'px';
-    elBadge.style.background = accent;
-    elBadge.style.fontSize = Math.max(12, Math.round(fontSize * 0.62)) + 'px';
-    const stationPrefix = (cfg.showStationBadge !== false && live.stationName)
-      ? String(live.stationName).split('·')[0].trim() + ' · '
-      : '';
-    elBadge.textContent = stationPrefix + (cfg.tickerLabel || 'NOTICIAS CATÓLICAS');
-    elClock.style.display = cfg.showClockInTicker === false ? 'none' : 'flex';
-    elClock.style.color = txt;
-    elClock.style.fontSize = Math.max(15, Math.round(fontSize * 0.88)) + 'px';
-
-    const manual = Array.isArray(cfg.tickerManualMessages)
-      ? cfg.tickerManualMessages.map(function(s){ return String(s || '').trim(); }).filter(Boolean)
-      : [];
-    const headlines = Array.isArray(live.headlines)
-      ? live.headlines.map(function(h){ return String((h && h.title) || '').trim(); }).filter(Boolean)
-      : [];
-    const combined = manual.concat(headlines);
-    const fullText = (combined.length > 0 ? combined.join(sep) : 'Señal en vivo · CanalFlow vMix') + sep;
-    elTrack.style.color = txt;
-    elTrack.style.fontSize = fontSize + 'px';
-    if (fullText !== lastText) {
-      lastText = fullText;
-      elT1.textContent = fullText;
-      elT2.textContent = fullText;
-    }
-    if (speed !== lastSpeed) {
-      lastSpeed = speed;
-      elTrack.style.animationDuration = speed + 's';
-    }
-    elTrack.style.animationPlayState = tickerOn ? 'running' : 'paused';
+    const bg = cfg.bgColor || '#0B1220';
+    const accent = cfg.accentColor || '#D97706';
+    const txt = cfg.textColor || '#F8FAFC';
 
     // Estás viendo
     elNow.style.background = hexAlpha(bg, 0.92);
     elNowBar.style.background = accent;
     elNowKicker.style.color = accent;
-    elNowKicker.textContent = cfg.nowPlayingLabel || 'ESTÁS VIENDO';
+    const stationPrefix = (cfg.showStationBadge !== false && live.stationName)
+      ? String(live.stationName).split('·')[0].trim() + ' · '
+      : '';
+    elNowKicker.textContent = stationPrefix + (cfg.nowPlayingLabel || 'ESTÁS VIENDO');
     elNowTitle.style.color = txt;
     elNowTitle.textContent = live.nowTitle || live.stationName || 'En emisión';
     elNowSub.textContent = live.nowSubtitle || '';
     elNowSub.style.display = live.nowSubtitle ? 'block' : 'none';
-    const nowOn = (MODE === 'now' || MODE === 'all') && Boolean(MODE === 'now' ? (live.nowVisible !== false && live.nowTitle) : (live.nowVisible && live.nowTitle));
+    const nowOn = (MODE === 'now' || MODE === 'all') && Boolean(live.nowVisible && live.nowTitle && !live.isAdBreak);
     elNow.classList.toggle('visible', nowOn);
 
     // A continuación
@@ -308,7 +174,7 @@ export function buildStandaloneOverlayHtml(
     const nt = live.nextStartTime ? String(live.nextStartTime).slice(0,5) : '';
     elNextTime.textContent = nt;
     elNextTime.style.display = nt ? 'inline-block' : 'none';
-    const nextOn = (MODE === 'next' || MODE === 'all') && Boolean(MODE === 'next' ? (live.nextVisible !== false && live.nextTitle) : (live.nextVisible && live.nextTitle));
+    const nextOn = (MODE === 'next' || MODE === 'all') && Boolean(live.nextVisible && live.nextTitle && !live.isAdBreak);
     elNext.classList.toggle('visible', nextOn);
   }
 

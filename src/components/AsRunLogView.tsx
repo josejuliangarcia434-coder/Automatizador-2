@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { ClipboardCheck, Download, Search, Trash2 } from 'lucide-react';
-import { AsRunEventType, AsRunLogEntry } from '../types/broadcast';
+import { BarChart3, ClipboardCheck, Download, Search, Trash2 } from 'lucide-react';
+import { AsRunEventType, AsRunLogEntry, MediaItem } from '../types/broadcast';
 import { formatDurationCompact, getDateKey } from '../utils/timecode';
+import { getSpotRule, TrafficConfig } from '../utils/trafficConfig';
 
 interface AsRunLogViewProps {
   logs: AsRunLogEntry[];
+  mediaItems?: MediaItem[];
+  trafficConfig?: TrafficConfig;
   onClearLogs: () => void;
 }
 
@@ -21,9 +24,14 @@ const EVENT_LABELS: Record<AsRunEventType, string> = {
   EMERGENCY_FALLBACK: 'Cortinilla Emergencia',
 };
 
-export const AsRunLogView: React.FC<AsRunLogViewProps> = ({ logs, onClearLogs }) => {
+export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
+  logs,
+  mediaItems = [],
+  trafficConfig,
+  onClearLogs,
+}) => {
   const [dateFilter, setDateFilter] = useState<string>(getDateKey(new Date()));
-  const [showAllDates, setShowAllDates] = useState<boolean>(true);
+  const [showAllDates, setShowAllDates] = useState<boolean>(false);
   const [search, setSearch] = useState('');
   const [onlyAds, setOnlyAds] = useState(false);
 
@@ -49,6 +57,51 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({ logs, onClearLogs })
   const spotCount = useMemo(
     () => filtered.filter((e) => e.eventType === 'AD_SPOT_AIRED').length,
     [filtered]
+  );
+
+  // Commercial Traffic Reconciliation (As-Run vs configured caps/advertisers)
+  const reconciliationRows = useMemo(() => {
+    const pathToMedia = new Map<string, MediaItem>();
+    mediaItems.forEach((m) => pathToMedia.set(m.filePath.trim().toLowerCase(), m));
+
+    const map = new Map<
+      string,
+      {
+        key: string;
+        title: string;
+        advertiser: string;
+        sector: string;
+        plays: number;
+        totalSec: number;
+        dailyCap: number;
+      }
+    >();
+
+    for (const entry of filtered) {
+      if (entry.eventType !== 'AD_SPOT_AIRED') continue;
+      const pKey = entry.filePath.trim().toLowerCase() || entry.title.toLowerCase();
+      const matched = pathToMedia.get(pKey);
+      const rule = matched && trafficConfig ? getSpotRule(trafficConfig, matched.id) : null;
+      const existing = map.get(pKey) || {
+        key: pKey,
+        title: entry.title,
+        advertiser: rule?.advertiser || 'Sin asignar',
+        sector: rule?.sector || 'General',
+        plays: 0,
+        totalSec: 0,
+        dailyCap: rule?.maxPlaysPerDay || 0,
+      };
+      existing.plays += 1;
+      existing.totalSec += Math.max(0, entry.durationSec || 0);
+      map.set(pKey, existing);
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.plays - a.plays);
+  }, [filtered, mediaItems, trafficConfig]);
+
+  const totalCommercialSec = useMemo(
+    () => reconciliationRows.reduce((acc, r) => acc + r.totalSec, 0),
+    [reconciliationRows]
   );
 
   const handleExportCsv = () => {
@@ -86,7 +139,7 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({ logs, onClearLogs })
             Registro Certificado de Emisión (As-Run Log)
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Auditoría con fecha y hora exacta de cada programa, disparo fijo, spot comercial y retorno tras pausa · {filtered.length} eventos · {spotCount} spots comerciales
+            Auditoría con fecha y hora exacta de cada programa, disparo fijo, spot comercial y conciliación publicitaria · {filtered.length} eventos · {spotCount} spots ({formatDurationCompact(totalCommercialSec)})
           </p>
         </div>
 
@@ -158,6 +211,53 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({ logs, onClearLogs })
         </div>
       </div>
 
+      {/* Commercial Reconciliation Summary */}
+      {reconciliationRows.length > 0 && (
+        <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+            <h2 className="font-display text-sm font-semibold text-white flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-amber-400" />
+              Conciliación Publicitaria ({showAllDates ? 'Histórico' : dateFilter})
+            </h2>
+            <span className="text-[11px] font-mono text-slate-400">
+              {reconciliationRows.length} spots distintos · {formatDurationCompact(totalCommercialSec)} al aire
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[11px] text-slate-400">
+                  <th className="py-2 px-4">Spot</th>
+                  <th className="py-2 px-3">Anunciante</th>
+                  <th className="py-2 px-3">Rubro</th>
+                  <th className="py-2 px-3 text-right">Emisiones</th>
+                  <th className="py-2 px-3 text-right">Tope Diario</th>
+                  <th className="py-2 px-4 text-right">Tiempo Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {reconciliationRows.map((row) => (
+                  <tr key={row.key}>
+                    <td className="py-2 px-4 font-medium text-white">{row.title}</td>
+                    <td className="py-2 px-3 text-slate-300">{row.advertiser}</td>
+                    <td className="py-2 px-3 text-slate-400">{row.sector}</td>
+                    <td className="py-2 px-3 text-right font-mono text-amber-300 tabular-nums">
+                      {row.plays}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono text-slate-400 tabular-nums">
+                      {row.dailyCap > 0 && !showAllDates ? `${row.plays}/${row.dailyCap}` : 'Libre'}
+                    </td>
+                    <td className="py-2 px-4 text-right font-mono text-slate-200 tabular-nums">
+                      {formatDurationCompact(row.totalSec)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
@@ -179,7 +279,7 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({ logs, onClearLogs })
                     <div className="inline-flex flex-col items-center gap-2">
                       <ClipboardCheck className="w-5 h-5 text-slate-600" />
                       <span>
-                        Aún no hay eventos registrados. Inicia la emisión o lanza un corte publicitario para generar registros certificados.
+                        Aún no hay eventos registrados para este filtro. Inicia la emisión o lanza un corte publicitario para generar registros certificados.
                       </span>
                     </div>
                   </td>

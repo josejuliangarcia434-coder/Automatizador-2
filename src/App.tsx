@@ -19,37 +19,23 @@ import { usePlayoutEngine } from './hooks/usePlayoutEngine';
 import {
   AppSection,
   GraphicsLiveSnapshot,
+  OverlayGraphicsConfig,
   ScheduleBlock,
   ScheduleDay,
-  TickerGraphicsConfig,
 } from './types/broadcast';
 import {
-  buildOverlayUrl,
-  fetchAllRssFeeds,
   loadGraphicsConfig,
-  pushGraphicsStateToServer,
-  RssFetchResult,
+  pushGraphicsStateToLocalServer,
   saveGraphicsConfig,
-  saveGraphicsLiveSnapshot,
-  savePngAssetToBridge,
-  saveXamlAssetToBridge,
+  writeGraphicsSnapshot,
 } from './utils/graphicsConfig';
-import { getDateKey, pad2, timecodeToSeconds } from './utils/timecode';
 import {
-  addVmixBrowserInput,
-  addVmixLocalAssetInput,
-  reloadVmixBrowserInput,
-  setVmixInputImage,
-  setVmixOverlayState,
-  setVmixTitleText,
-} from './utils/vmixApi';
-import {
-  buildNativeXamlTitle,
-  computeTickerLayoutMetrics,
-  getPngFilename,
-  getXamlFilename,
-  renderOverlayPngDataUrl,
-} from './utils/vmixNativeAssets';
+  loadTrafficConfig,
+  saveTrafficConfig,
+  TrafficConfig,
+} from './utils/trafficConfig';
+import { getDateKey, timecodeToSeconds } from './utils/timecode';
+import { setVmixOverlayState, setVmixTitleText } from './utils/vmixApi';
 import {
   loadLocalBroadcastPrefs,
   saveLocalBroadcastPrefs,
@@ -136,12 +122,20 @@ function BroadcastWorkspace() {
     [store]
   );
 
+  const [trafficConfig, setTrafficConfig] = useState<TrafficConfig>(() => loadTrafficConfig());
+
+  const handleSaveTrafficConfig = useCallback((next: TrafficConfig) => {
+    setTrafficConfig(next);
+    saveTrafficConfig(next);
+  }, []);
+
   const engine = usePlayoutEngine({
     scheduleDays: store.scheduleDays,
     mediaItems: store.mediaItems,
     adPods: store.adPods,
     seriesList: store.seriesList,
     vmixConfig: store.vmixConfig,
+    trafficConfig,
     onAdvanceSeriesEpisode: (seriesId, nextIdx) => {
       void store.advanceSeriesEpisodeCursor(seriesId, nextIdx);
     },
@@ -168,22 +162,11 @@ function BroadcastWorkspace() {
     setActiveSection('master');
   };
 
-  const [graphicsConfig, setGraphicsConfig] = useState<TickerGraphicsConfig>(() =>
+  const [graphicsConfig, setGraphicsConfig] = useState<OverlayGraphicsConfig>(() =>
     loadGraphicsConfig()
-  );
-  const [rssStatuses, setRssStatuses] = useState<RssFetchResult[]>([]);
-  const [rssLoading, setRssLoading] = useState(false);
-  const [tickerVisible, setTickerVisible] = useState<boolean>(
-    () => loadGraphicsConfig().tickerEnabled
   );
   const [nowVisible, setNowVisible] = useState(false);
   const [nextVisible, setNextVisible] = useState(false);
-  const [overlayFeedback, setOverlayFeedback] = useState<{
-    ok: boolean;
-    message: string;
-    at: string;
-  } | null>(null);
-  const [nowNextAppearanceSec, setNowNextAppearanceSec] = useState<number | null>(null);
 
   const lastNowBlockIdRef = useRef<string | null>(null);
   const nowNextTriggerAtMsRef = useRef<number | null>(null);
@@ -192,19 +175,8 @@ function BroadcastWorkspace() {
   const prevPlayoutRunningRef = useRef<boolean>(false);
   const prevAdBreakActiveRef = useRef<boolean>(false);
   const prevPlayoutDateKeyRef = useRef<string>('');
-  const tickerStepOffsetRef = useRef<number>(0);
-  const tickerStepInFlightRef = useRef<boolean>(false);
-  const tickerRotateIdxRef = useRef<number>(0);
-  const lastTickerPushedKeyRef = useRef<string>('');
-  const lastTickerPushedTextRef = useRef<string>('');
-  const tickerMarqueeTextRef = useRef<string>('');
-  const tickerRotationItemsRef = useRef<string[]>([]);
-  const graphicsConfigRef = useRef(graphicsConfig);
-  const vmixConfigRef = useRef(store.vmixConfig);
-  const liveSnapshotRef = useRef<GraphicsLiveSnapshot | null>(null);
   const nowHideTimerRef = useRef<number | null>(null);
   const nextHideTimerRef = useRef<number | null>(null);
-  const prevTickerEffectiveRef = useRef<boolean | null>(null);
   const latestNowStateRef = useRef({
     autoShow: graphicsConfig.nowPlayingAutoShow,
     repeatMin: Math.max(0, Number(graphicsConfig.nowPlayingRepeatMin) || 0),
@@ -218,49 +190,20 @@ function BroadcastWorkspace() {
   const latestToggleNowRef = useRef<(forceVisible?: boolean) => Promise<boolean>>(async () => false);
   const latestToggleNextRef = useRef<(forceVisible?: boolean) => Promise<boolean>>(async () => false);
 
-  const recordOverlayFeedback = useCallback((ok: boolean, message: string) => {
-    const d = new Date();
-    const at = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-    setOverlayFeedback({ ok, message, at });
-  }, []);
+  const liveSnapshotRef = useRef<GraphicsLiveSnapshot | null>(null);
 
-  const handleSaveGraphicsConfig = useCallback((next: TickerGraphicsConfig) => {
-    setGraphicsConfig(next);
-    saveGraphicsConfig(next);
-    void pushGraphicsStateToServer({ config: next }, store.vmixConfig);
-    setTickerVisible(next.tickerEnabled);
-  }, [store.vmixConfig]);
-
-  const refreshRssFeeds = useCallback(async () => {
-    if (graphicsConfig.rssFeeds.filter((f) => f.enabled && f.url.trim()).length === 0) {
-      setRssStatuses([]);
-      return;
-    }
-    setRssLoading(true);
-    try {
-      const results = await fetchAllRssFeeds(graphicsConfig.rssFeeds, 10);
-      setRssStatuses(results);
-    } finally {
-      setRssLoading(false);
-    }
-  }, [graphicsConfig.rssFeeds]);
-
-  const rssHeadlines = useMemo(() => {
-    const out: { title: string; source: string; link?: string }[] = [];
-    for (const feed of rssStatuses) {
-      if (!feed.ok) continue;
-      for (const item of feed.items) {
-        if (item.title.trim()) {
-          out.push({ title: item.title.trim(), source: item.source, link: item.link });
-        }
+  const handleSaveGraphicsConfig = useCallback(
+    (next: OverlayGraphicsConfig) => {
+      setGraphicsConfig(next);
+      saveGraphicsConfig(next);
+      if (liveSnapshotRef.current) {
+        void pushGraphicsStateToLocalServer(next, liveSnapshotRef.current, store.vmixConfig);
       }
-    }
-    return out;
-  }, [rssStatuses]);
+    },
+    [store.vmixConfig]
+  );
 
   const isAdBreakActive = Boolean(engine.playout.interruptedProgram);
-  const effectiveTickerVisible =
-    tickerVisible && (!isAdBreakActive || graphicsConfig.tickerKeepOnDuringAds);
 
   const nowTitle = engine.currentBlock?.title || store.stationName;
   const nowSubtitle = isAdBreakActive
@@ -296,12 +239,9 @@ function BroadcastWorkspace() {
       nextStartTime,
       nowVisible,
       nextVisible,
-      tickerVisible: effectiveTickerVisible,
-      headlines: rssHeadlines,
       updatedAtMs: Date.now(),
     }),
     [
-      effectiveTickerVisible,
       engine.playout.isRunning,
       isAdBreakActive,
       nextStartTime,
@@ -312,52 +252,17 @@ function BroadcastWorkspace() {
       nowSubtitle,
       nowTitle,
       nowVisible,
-      rssHeadlines,
       store.stationName,
     ]
   );
 
-  const tickerRotationItems = useMemo(() => {
-    const manual = (graphicsConfig.tickerManualMessages || []).map((s) => s.trim()).filter(Boolean);
-    const rss = rssHeadlines.map((h) => h.title.trim()).filter(Boolean);
-    const combined = [...manual, ...rss];
-    return combined.length > 0 ? combined : ['Señal en vivo · Noticias católicas'];
-  }, [graphicsConfig.tickerManualMessages, rssHeadlines]);
-
-  const tickerMarqueeText = useMemo(() => {
-    const sep = graphicsConfig.tickerSeparator || '   ✦   ';
-    return tickerRotationItems.join(sep) + sep;
-  }, [graphicsConfig.tickerSeparator, tickerRotationItems]);
-
-  // Keep latest ticker & config refs fresh without tearing down active intervals
-  tickerMarqueeTextRef.current = tickerMarqueeText;
-  tickerRotationItemsRef.current = tickerRotationItems;
-  graphicsConfigRef.current = graphicsConfig;
-  vmixConfigRef.current = store.vmixConfig;
   liveSnapshotRef.current = liveSnapshot;
 
   // Publish live graphics snapshot for standalone vMix Browser Input overlays (local + server + bridge)
   useEffect(() => {
-    saveGraphicsLiveSnapshot(liveSnapshot);
-    void pushGraphicsStateToServer(
-      { config: graphicsConfig, snapshot: liveSnapshot },
-      store.vmixConfig
-    );
+    writeGraphicsSnapshot(liveSnapshot);
+    void pushGraphicsStateToLocalServer(graphicsConfig, liveSnapshot, store.vmixConfig);
   }, [graphicsConfig, liveSnapshot, store.vmixConfig]);
-
-  // Periodic RSS polling
-  const feedSignature = graphicsConfig.rssFeeds
-    .map((f) => `${f.id}:${f.enabled ? 1 : 0}:${f.url}`)
-    .join('|');
-  useEffect(() => {
-    void refreshRssFeeds();
-    const intervalMs = Math.max(2, graphicsConfig.tickerRefreshMin || 15) * 60 * 1000;
-    const timer = window.setInterval(() => {
-      void refreshRssFeeds();
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feedSignature, graphicsConfig.tickerRefreshMin]);
 
   const dispatchVmixOverlay = useCallback(
     async (
@@ -365,22 +270,19 @@ function BroadcastWorkspace() {
       visible: boolean,
       channel: number,
       inputNumber: number,
-      texts?: { field?: string; value: string }[],
-      pngMode?: 'ticker' | 'now' | 'next' | 'all'
+      texts?: { field?: string; value: string }[]
     ): Promise<{ ok: boolean; detail: string }> => {
       const fnName = visible ? `OverlayInput${channel}In` : `OverlayInput${channel}Out`;
 
       if (inputNumber <= 0) {
         const detail = `${label}: Input inválido (#${inputNumber}). Configura un Input de vMix válido.`;
         engine.appendLog(fnName, { Input: inputNumber }, false, detail);
-        recordOverlayFeedback(false, detail);
         return { ok: false, detail };
       }
 
       if (store.vmixConfig.connectionMode === 'simulator') {
-        const detail = `Modo Simulador activo: ${label} (${fnName} Input #${inputNumber}) no se envió a un vMix real. Cambia a Puente local o Directo en "Configurar vMix".`;
+        const detail = `Modo Simulador activo: ${label} (${fnName} Input #${inputNumber}) no se envió a un vMix real.`;
         engine.appendLog(fnName, { Input: inputNumber }, true, detail);
-        recordOverlayFeedback(false, detail);
         return { ok: true, detail };
       }
 
@@ -388,17 +290,11 @@ function BroadcastWorkspace() {
       if (visible && engine.vmixStatus.connected && engine.vmixStatus.inputs.length > 0 && !matchedInput) {
         const detail = `${label}: El Input #${inputNumber} no existe en vMix. Elige un Input existente o créalo como XAML nativo / Imagen PNG.`;
         engine.appendLog(fnName, { Input: inputNumber }, false, detail);
-        recordOverlayFeedback(false, detail);
         return { ok: false, detail };
       }
 
       const targetRef: string | number = matchedInput?.key || inputNumber;
-      const isTitleInput = matchedInput
-        ? /gt|title|xaml/i.test(matchedInput.type)
-        : false;
-      const isImageInput = matchedInput
-        ? /^image$/i.test(matchedInput.type)
-        : false;
+      const isTitleInput = matchedInput ? /gt|title|xaml/i.test(matchedInput.type) : false;
 
       if (visible && isTitleInput && texts && texts.length > 0) {
         for (const t of texts) {
@@ -410,22 +306,6 @@ function BroadcastWorkspace() {
               textRes.ok,
               textRes.detail
             );
-          }
-        }
-      }
-
-      if (visible && isImageInput && pngMode && store.vmixConfig.connectionMode === 'bridge') {
-        const dataUrl = renderOverlayPngDataUrl(pngMode, graphicsConfig, liveSnapshot);
-        if (dataUrl) {
-          const saveRes = await savePngAssetToBridge(
-            pngMode,
-            getPngFilename(pngMode),
-            dataUrl,
-            store.vmixConfig
-          );
-          if (saveRes.ok && saveRes.filePath) {
-            const imgRes = await setVmixInputImage(store.vmixConfig, targetRef, saveRes.filePath);
-            engine.appendLog('SetImage', { Input: inputNumber, Value: saveRes.filePath }, imgRes.ok, imgRes.detail);
           }
         }
       }
@@ -444,190 +324,87 @@ function BroadcastWorkspace() {
           ? `${label}: ${visible ? `ACTIVADO en Overlay ${channel} (Input #${inputNumber})` : `DESACTIVADO Overlay ${channel}`}`
           : `${label}: ${res.detail}`
       );
-      recordOverlayFeedback(
-        res.ok,
-        res.ok
-          ? `${label} ${visible ? `activado en vMix (Overlay ${channel} · Input #${inputNumber})` : `ocultado en vMix (Overlay ${channel})`}.`
-          : `Error vMix en ${label} (Overlay ${channel} · Input #${inputNumber}): ${res.detail}`
-      );
       if (res.ok) {
-        // Refresh XML overlay status quickly so the badge reflects real vMix state
         window.setTimeout(() => {
           void engine.testVmixConnection();
         }, 250);
       }
       return res;
     },
-    [engine, graphicsConfig, liveSnapshot, recordOverlayFeedback, store.vmixConfig]
+    [engine, store.vmixConfig]
   );
 
-  const handleCreateBrowserInput = useCallback(
-    async (mode: 'ticker' | 'now' | 'next' | 'all') => {
-      const url = buildOverlayUrl(mode, store.vmixConfig, graphicsConfig.overlayKeyMode);
-      const res = await addVmixBrowserInput(store.vmixConfig, url);
-      engine.appendLog('AddInput', { Value: `Browser|${url}` }, res.ok, res.detail);
-      recordOverlayFeedback(res.ok, res.detail);
-      if (res.ok && res.inputNumber) {
-        const patch: Partial<TickerGraphicsConfig> =
-          mode === 'ticker' || mode === 'all'
-            ? { tickerOverlayInputNumber: res.inputNumber }
-            : mode === 'now'
-              ? { nowPlayingOverlayInputNumber: res.inputNumber }
-              : { upNextOverlayInputNumber: res.inputNumber };
-        handleSaveGraphicsConfig({ ...graphicsConfig, ...patch });
-        void engine.testVmixConnection();
+  const handlePushVmixNowNextText = useCallback(async () => {
+    if (store.vmixConfig.connectionMode === 'simulator') return;
+    const nowMatched = engine.vmixStatus.inputs.find(
+      (inp) => inp.number === graphicsConfig.nowPlayingOverlayInputNumber
+    );
+    if (graphicsConfig.nowPlayingOverlayInputNumber > 0) {
+      const targetRef = nowMatched?.key || graphicsConfig.nowPlayingOverlayInputNumber;
+      if (graphicsConfig.nowPlayingVmixTitleField) {
+        await setVmixTitleText(
+          store.vmixConfig,
+          targetRef,
+          graphicsConfig.nowPlayingVmixTitleField,
+          graphicsConfig.nowPlayingLabel
+        );
       }
-    },
-    [engine, graphicsConfig, handleSaveGraphicsConfig, recordOverlayFeedback, store.vmixConfig]
-  );
+      if (graphicsConfig.nowPlayingVmixProgramField) {
+        await setVmixTitleText(
+          store.vmixConfig,
+          targetRef,
+          graphicsConfig.nowPlayingVmixProgramField,
+          nowTitle
+        );
+      }
+    }
 
-  const handleCreateNativeXamlInput = useCallback(
-    async (mode: 'ticker' | 'now' | 'next') => {
-      const xaml = buildNativeXamlTitle(mode, graphicsConfig, liveSnapshot);
-      const fileName = getXamlFilename(mode);
-      const saveRes = await saveXamlAssetToBridge(mode, fileName, xaml, store.vmixConfig);
-      if (!saveRes.ok || !saveRes.filePath) {
-        recordOverlayFeedback(false, saveRes.error || 'No se pudo guardar el archivo .xaml en el puente local.');
-        return;
+    const nextMatched = engine.vmixStatus.inputs.find(
+      (inp) => inp.number === graphicsConfig.upNextOverlayInputNumber
+    );
+    if (graphicsConfig.upNextOverlayInputNumber > 0) {
+      const targetRef = nextMatched?.key || graphicsConfig.upNextOverlayInputNumber;
+      if (graphicsConfig.upNextVmixTitleField) {
+        await setVmixTitleText(
+          store.vmixConfig,
+          targetRef,
+          graphicsConfig.upNextVmixTitleField,
+          graphicsConfig.upNextLabel
+        );
       }
-      const addRes = await addVmixLocalAssetInput(store.vmixConfig, 'Xaml', saveRes.filePath);
-      engine.appendLog('AddInput', { Value: `Xaml|${saveRes.filePath}` }, addRes.ok, addRes.detail);
-      recordOverlayFeedback(addRes.ok, addRes.detail);
-      if (addRes.ok && addRes.inputNumber) {
-        const patch: Partial<TickerGraphicsConfig> =
-          mode === 'ticker'
-            ? {
-                tickerOverlayInputNumber: addRes.inputNumber,
-                tickerVmixBadgeField: 'Badge.Text',
-                tickerVmixTextField: 'Headline.Text',
-                tickerVmixClockField: 'Clock.Text',
-              }
-            : mode === 'now'
-              ? {
-                  nowPlayingOverlayInputNumber: addRes.inputNumber,
-                  nowPlayingVmixTitleField: 'Label.Text',
-                  nowPlayingVmixProgramField: 'Program.Text',
-                }
-              : {
-                  upNextOverlayInputNumber: addRes.inputNumber,
-                  upNextVmixTitleField: 'Label.Text',
-                  upNextVmixProgramField: 'Program.Text',
-                  upNextVmixTimeField: 'Time.Text',
-                };
-        handleSaveGraphicsConfig({ ...graphicsConfig, ...patch });
-        void engine.testVmixConnection();
+      if (graphicsConfig.upNextVmixProgramField) {
+        await setVmixTitleText(
+          store.vmixConfig,
+          targetRef,
+          graphicsConfig.upNextVmixProgramField,
+          nextTitle || 'Próxima emisión'
+        );
       }
-    },
-    [engine, graphicsConfig, handleSaveGraphicsConfig, liveSnapshot, recordOverlayFeedback, store.vmixConfig]
-  );
-
-  const handleCreatePngOverlayInput = useCallback(
-    async (mode: 'ticker' | 'now' | 'next' | 'all') => {
-      const dataUrl = renderOverlayPngDataUrl(mode, graphicsConfig, liveSnapshot);
-      if (!dataUrl) {
-        recordOverlayFeedback(false, 'No se pudo renderizar la imagen PNG transparente.');
-        return;
+      if (graphicsConfig.upNextVmixTimeField) {
+        await setVmixTitleText(
+          store.vmixConfig,
+          targetRef,
+          graphicsConfig.upNextVmixTimeField,
+          nextStartTime ? nextStartTime.slice(0, 5) : ''
+        );
       }
-      const saveRes = await savePngAssetToBridge(mode, getPngFilename(mode), dataUrl, store.vmixConfig);
-      if (!saveRes.ok || !saveRes.filePath) {
-        recordOverlayFeedback(false, saveRes.error || 'No se pudo guardar el PNG en el puente local.');
-        return;
-      }
-      const addRes = await addVmixLocalAssetInput(store.vmixConfig, 'Image', saveRes.filePath);
-      engine.appendLog('AddInput', { Value: `Image|${saveRes.filePath}` }, addRes.ok, addRes.detail);
-      recordOverlayFeedback(addRes.ok, addRes.detail);
-      if (addRes.ok && addRes.inputNumber) {
-        const patch: Partial<TickerGraphicsConfig> =
-          mode === 'ticker' || mode === 'all'
-            ? { tickerOverlayInputNumber: addRes.inputNumber }
-            : mode === 'now'
-              ? { nowPlayingOverlayInputNumber: addRes.inputNumber }
-              : { upNextOverlayInputNumber: addRes.inputNumber };
-        handleSaveGraphicsConfig({ ...graphicsConfig, ...patch });
-        void engine.testVmixConnection();
-      }
-    },
-    [engine, graphicsConfig, handleSaveGraphicsConfig, liveSnapshot, recordOverlayFeedback, store.vmixConfig]
-  );
-
-  const handleReloadBrowserInput = useCallback(
-    async (mode: 'ticker' | 'now' | 'next' | 'all') => {
-      const targetNum =
-        mode === 'now'
-          ? graphicsConfig.nowPlayingOverlayInputNumber
-          : mode === 'next'
-            ? graphicsConfig.upNextOverlayInputNumber
-            : graphicsConfig.tickerOverlayInputNumber;
-      const matched = engine.vmixStatus.inputs.find((i) => i.number === targetNum);
-      const url = buildOverlayUrl(mode, store.vmixConfig, graphicsConfig.overlayKeyMode);
-      const res = await reloadVmixBrowserInput(store.vmixConfig, matched?.key || targetNum, url);
-      engine.appendLog('BrowserReload', { Input: targetNum, Value: url }, res.ok, res.detail);
-      recordOverlayFeedback(
-        res.ok,
-        res.ok
-          ? `URL forzada y recargada en Input #${targetNum}: ${url}`
-          : `Error al recargar Browser Input #${targetNum}: ${res.detail}`
-      );
-    },
-    [engine, graphicsConfig, recordOverlayFeedback, store.vmixConfig]
-  );
-
-  const handleToggleTickerLive = useCallback(
-    async (forceVisible?: boolean) => {
-      const next = forceVisible !== undefined ? forceVisible : !tickerVisible;
-      const effectiveNext = next && (!isAdBreakActive || graphicsConfig.tickerKeepOnDuringAds);
-      const clockNow = new Date();
-      const clockText = `${pad2(clockNow.getHours())}:${pad2(clockNow.getMinutes())}`;
-      const motionMode = graphicsConfig.tickerMotionMode || 'step';
-      if (effectiveNext) {
-        tickerStepOffsetRef.current = 0;
-        tickerRotateIdxRef.current = 0;
-        lastTickerPushedTextRef.current = '';
-      }
-      const initialWinLen = computeTickerLayoutMetrics(graphicsConfig).stepWinChars;
-      const initialTickerText =
-        motionMode === 'scroll'
-          ? tickerMarqueeText
-          : motionMode === 'step'
-            ? (tickerMarqueeText + tickerMarqueeText).slice(0, initialWinLen)
-            : tickerRotationItems[0] || '';
-      const res = await dispatchVmixOverlay(
-        'Ticker RSS',
-        effectiveNext,
-        graphicsConfig.tickerOverlayChannel,
-        graphicsConfig.tickerOverlayInputNumber,
-        [
-          { field: graphicsConfig.tickerVmixBadgeField || 'Badge.Text', value: graphicsConfig.tickerLabel },
-          { field: graphicsConfig.tickerVmixTextField || 'Headline.Text', value: initialTickerText },
-          { field: graphicsConfig.tickerVmixClockField || 'Clock.Text', value: clockText },
-        ],
-        'ticker'
-      );
-      if (effectiveNext && (res.ok || store.vmixConfig.connectionMode === 'simulator')) {
-        lastTickerPushedTextRef.current = motionMode === 'scroll' ? tickerMarqueeText : '';
-      }
-      prevTickerEffectiveRef.current = effectiveNext;
-      if (store.vmixConfig.connectionMode === 'simulator' || res.ok) {
-        setTickerVisible(next);
-      }
-    },
-    [
-      dispatchVmixOverlay,
-      graphicsConfig.tickerKeepOnDuringAds,
-      graphicsConfig.tickerLabel,
-      graphicsConfig.tickerMotionMode,
-      graphicsConfig.tickerOverlayChannel,
-      graphicsConfig.tickerOverlayInputNumber,
-      graphicsConfig.tickerVmixBadgeField,
-      graphicsConfig.tickerVmixClockField,
-      graphicsConfig.tickerVmixTextField,
-      isAdBreakActive,
-      store.vmixConfig.connectionMode,
-      tickerMarqueeText,
-      tickerRotationItems,
-      tickerVisible,
-    ]
-  );
+    }
+  }, [
+    engine.vmixStatus.inputs,
+    graphicsConfig.nowPlayingLabel,
+    graphicsConfig.nowPlayingOverlayInputNumber,
+    graphicsConfig.nowPlayingVmixProgramField,
+    graphicsConfig.nowPlayingVmixTitleField,
+    graphicsConfig.upNextLabel,
+    graphicsConfig.upNextOverlayInputNumber,
+    graphicsConfig.upNextVmixProgramField,
+    graphicsConfig.upNextVmixTimeField,
+    graphicsConfig.upNextVmixTitleField,
+    nextStartTime,
+    nextTitle,
+    nowTitle,
+    store.vmixConfig,
+  ]);
 
   const handleToggleNowPlayingLive = useCallback(
     async (forceVisible?: boolean): Promise<boolean> => {
@@ -658,8 +435,7 @@ function BroadcastWorkspace() {
         [
           { field: graphicsConfig.nowPlayingVmixTitleField, value: graphicsConfig.nowPlayingLabel },
           { field: graphicsConfig.nowPlayingVmixProgramField, value: nowTitle },
-        ],
-        'now'
+        ]
       );
       const ok = store.vmixConfig.connectionMode === 'simulator' || res.ok;
       if (ok) {
@@ -714,8 +490,7 @@ function BroadcastWorkspace() {
             field: graphicsConfig.upNextVmixTimeField,
             value: nextStartTime ? nextStartTime.slice(0, 5) : '',
           },
-        ],
-        'next'
+        ]
       );
       const ok = store.vmixConfig.connectionMode === 'simulator' || res.ok;
       if (ok) {
@@ -739,28 +514,6 @@ function BroadcastWorkspace() {
     ]
   );
 
-  // Sync ticker overlay with ad break policy (only when effective visibility actually changes)
-  useEffect(() => {
-    if (prevTickerEffectiveRef.current === null) {
-      prevTickerEffectiveRef.current = effectiveTickerVisible;
-      return;
-    }
-    if (prevTickerEffectiveRef.current === effectiveTickerVisible) return;
-    prevTickerEffectiveRef.current = effectiveTickerVisible;
-    void dispatchVmixOverlay(
-      'Ticker RSS',
-      effectiveTickerVisible,
-      graphicsConfig.tickerOverlayChannel,
-      graphicsConfig.tickerOverlayInputNumber,
-      undefined,
-      'ticker'
-    );
-  }, [
-    dispatchVmixOverlay,
-    effectiveTickerVisible,
-    graphicsConfig.tickerOverlayChannel,
-    graphicsConfig.tickerOverlayInputNumber,
-  ]);
 
   const activeVmixInput = useMemo(() => {
     if (!engine.vmixStatus.connected || !engine.vmixStatus.activeInput) return null;
@@ -851,9 +604,7 @@ function BroadcastWorkspace() {
             'Estás viendo',
             false,
             graphicsConfig.nowPlayingOverlayChannel,
-            graphicsConfig.nowPlayingOverlayInputNumber,
-            undefined,
-            'now'
+            graphicsConfig.nowPlayingOverlayInputNumber
           );
         }
         if (
@@ -865,9 +616,7 @@ function BroadcastWorkspace() {
             'A continuación',
             false,
             graphicsConfig.upNextOverlayChannel,
-            graphicsConfig.upNextOverlayInputNumber,
-            undefined,
-            'next'
+            graphicsConfig.upNextOverlayInputNumber
           );
         }
       }
@@ -887,186 +636,6 @@ function BroadcastWorkspace() {
     isAdBreakActive,
   ]);
 
-  // Primitive ticker input signature so 1-second vMix XML polling NEVER resets ticker timers/offsets
-  const tickerMatchedInput = engine.vmixStatus.inputs.find(
-    (i) => i.number === graphicsConfig.tickerOverlayInputNumber
-  );
-  const tickerTargetRef = tickerMatchedInput
-    ? tickerMatchedInput.key || String(tickerMatchedInput.number)
-    : '';
-  const tickerInputType = tickerMatchedInput?.type || '';
-  const tickerTextFieldsSig = (tickerMatchedInput?.textFields || []).map((f) => f.name).join('|');
-  const tickerMotionMode = graphicsConfig.tickerMotionMode || 'step';
-
-  const resolveTickerTextField = useCallback((configuredField?: string): string => {
-    const names = tickerTextFieldsSig ? tickerTextFieldsSig.split('|').filter(Boolean) : [];
-    const clean = (configuredField || '').trim();
-    if (names.length === 0) return clean || 'Headline.Text';
-    if (clean && names.includes(clean)) return clean;
-    const preferred = names.find((n) => /headline|ticker|message|text|body|scroll/i.test(n));
-    return preferred || names[0] || clean || 'Headline.Text';
-  }, [tickerTextFieldsSig]);
-
-  // Auto-sync Catholic RSS headlines on native vMix XAML/GT Title or Image PNG inputs (scroll / step / rotate)
-  useEffect(() => {
-    if (!effectiveTickerVisible || store.vmixConfig.connectionMode === 'simulator') return;
-    if (!tickerTargetRef) return;
-    const isTitle = /gt|title|xaml/i.test(tickerInputType);
-    const isImage = /^image$/i.test(tickerInputType) && store.vmixConfig.connectionMode === 'bridge';
-    if (!isTitle && !isImage) return;
-
-    const inputInstanceKey = `${tickerTargetRef}|${tickerInputType}|${tickerMotionMode}|${tickerTextFieldsSig}`;
-    if (lastTickerPushedKeyRef.current !== inputInstanceKey) {
-      lastTickerPushedKeyRef.current = inputInstanceKey;
-      lastTickerPushedTextRef.current = '';
-    }
-
-    const pushBadgeAndClock = () => {
-      if (!isTitle) return;
-      const cfg = graphicsConfigRef.current;
-      const d = new Date();
-      const clockText = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-      const fieldNames = tickerTextFieldsSig ? tickerTextFieldsSig.split('|').filter(Boolean) : [];
-      if (
-        cfg.tickerVmixBadgeField &&
-        (fieldNames.length === 0 || fieldNames.includes(cfg.tickerVmixBadgeField))
-      ) {
-        void setVmixTitleText(
-          vmixConfigRef.current,
-          tickerTargetRef,
-          cfg.tickerVmixBadgeField,
-          cfg.tickerLabel || 'NOTICIAS CATÓLICAS'
-        );
-      }
-      if (
-        cfg.tickerVmixClockField &&
-        (fieldNames.length === 0 || fieldNames.includes(cfg.tickerVmixClockField))
-      ) {
-        void setVmixTitleText(
-          vmixConfigRef.current,
-          tickerTargetRef,
-          cfg.tickerVmixClockField,
-          clockText
-        );
-      }
-    };
-
-    // 1) Native WPF / GT marquee scroll: push full text ONLY when it actually changes so animation never resets
-    if (isTitle && tickerMotionMode === 'scroll') {
-      const pushIfChanged = () => {
-        const cfg = graphicsConfigRef.current;
-        const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
-        const latestText = tickerMarqueeTextRef.current;
-        if (targetField && latestText && latestText !== lastTickerPushedTextRef.current) {
-          lastTickerPushedTextRef.current = latestText;
-          void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, latestText);
-        }
-      };
-      pushBadgeAndClock();
-      pushIfChanged();
-      const clockTimer = window.setInterval(() => {
-        pushBadgeAndClock();
-        pushIfChanged();
-      }, 30_000);
-      return () => window.clearInterval(clockTimer);
-    }
-
-    // 2) Fast, non-clipping step-scroll driven by CanalFlow via SetText with in-flight guard
-    if (isTitle && tickerMotionMode === 'step') {
-      pushBadgeAndClock();
-      const speedNorm = Math.max(25, Math.min(180, Number(graphicsConfig.tickerSpeedSec) || 65));
-      const stepChars = speedNorm <= 45 ? 4 : speedNorm <= 80 ? 3 : 2;
-      const stepMs = Math.max(70, Math.min(240, Math.round(speedNorm * 1.45)));
-      const pushStep = () => {
-        if (tickerStepInFlightRef.current) return;
-        const cfg = graphicsConfigRef.current;
-        const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
-        if (!targetField) return;
-        const winLen = computeTickerLayoutMetrics(cfg).stepWinChars;
-        const base = tickerMarqueeTextRef.current || 'Señal en vivo · Noticias católicas';
-        const doubled = base + base;
-        const safeOffset = tickerStepOffsetRef.current % Math.max(1, base.length);
-        const slice = doubled.slice(safeOffset, safeOffset + winLen);
-        tickerStepOffsetRef.current = (safeOffset + stepChars) % Math.max(1, base.length);
-        tickerStepInFlightRef.current = true;
-        void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, slice).finally(() => {
-          tickerStepInFlightRef.current = false;
-        });
-      };
-      pushStep();
-      const stepTimer = window.setInterval(pushStep, stepMs);
-      const clockTimer = window.setInterval(pushBadgeAndClock, 30_000);
-      return () => {
-        window.clearInterval(stepTimer);
-        window.clearInterval(clockTimer);
-        tickerStepInFlightRef.current = false;
-      };
-    }
-
-    // 3) Rotate full headline one by one (XAML rotate mode or Image PNG)
-    const pushHeadline = () => {
-      const items = tickerRotationItemsRef.current;
-      const safeItems = items.length > 0 ? items : ['Señal en vivo · Noticias católicas'];
-      const headline = safeItems[tickerRotateIdxRef.current % safeItems.length] || '';
-      tickerRotateIdxRef.current = (tickerRotateIdxRef.current + 1) % safeItems.length;
-      const cfg = graphicsConfigRef.current;
-      if (isTitle) {
-        pushBadgeAndClock();
-        const targetField = resolveTickerTextField(cfg.tickerVmixTextField);
-        if (targetField) {
-          void setVmixTitleText(vmixConfigRef.current, tickerTargetRef, targetField, headline);
-        }
-      } else if (isImage && liveSnapshotRef.current) {
-        const dataUrl = renderOverlayPngDataUrl('ticker', cfg, liveSnapshotRef.current, headline);
-        if (dataUrl) {
-          void savePngAssetToBridge('ticker', getPngFilename('ticker'), dataUrl, vmixConfigRef.current).then(
-            (saved) => {
-              if (saved.ok && saved.filePath) {
-                void setVmixInputImage(vmixConfigRef.current, tickerTargetRef, saved.filePath);
-              }
-            }
-          );
-        }
-      }
-    };
-
-    pushHeadline();
-    const rotateMs = Math.max(4, Math.min(60, Number(graphicsConfig.tickerRotateSec) || 8)) * 1000;
-    const timer = window.setInterval(pushHeadline, rotateMs);
-    return () => window.clearInterval(timer);
-  }, [
-    effectiveTickerVisible,
-    graphicsConfig.tickerMotionMode,
-    graphicsConfig.tickerRotateSec,
-    graphicsConfig.tickerSpeedSec,
-    resolveTickerTextField,
-    store.vmixConfig.connectionMode,
-    tickerInputType,
-    tickerMotionMode,
-    tickerTargetRef,
-    tickerTextFieldsSig,
-  ]);
-
-  // Push updated marquee text in scroll mode only when content actually changes (no timer tear-down)
-  useEffect(() => {
-    if (!effectiveTickerVisible || store.vmixConfig.connectionMode === 'simulator') return;
-    if (!tickerTargetRef || tickerMotionMode !== 'scroll') return;
-    if (!/gt|title|xaml/i.test(tickerInputType)) return;
-    const targetField = resolveTickerTextField(graphicsConfig.tickerVmixTextField);
-    if (!targetField) return;
-    if (tickerMarqueeText === lastTickerPushedTextRef.current) return;
-    lastTickerPushedTextRef.current = tickerMarqueeText;
-    void setVmixTitleText(store.vmixConfig, tickerTargetRef, targetField, tickerMarqueeText);
-  }, [
-    effectiveTickerVisible,
-    graphicsConfig.tickerVmixTextField,
-    resolveTickerTextField,
-    store.vmixConfig,
-    tickerInputType,
-    tickerMarqueeText,
-    tickerMotionMode,
-    tickerTargetRef,
-  ]);
 
   // Helper to show "Estás viendo" and start its hide timer only AFTER vMix confirms OverlayIn
   const triggerNowWithAutoHide = useCallback(() => {
@@ -1106,10 +675,8 @@ function BroadcastWorkspace() {
     const { repeatMin } = latestNowStateRef.current;
     if (repeatMin > 0) {
       nowNextTriggerAtMsRef.current = Date.now() + repeatMin * 60_000;
-      setNowNextAppearanceSec(repeatMin * 60);
     } else {
       nowNextTriggerAtMsRef.current = null;
-      setNowNextAppearanceSec(null);
     }
 
     triggerNowWithAutoHide();
@@ -1135,7 +702,6 @@ function BroadcastWorkspace() {
       const activelyBroadcasting = isRunning || vmixPlaying;
       if (!autoShow || repeatMin <= 0 || adActive || !activelyBroadcasting) {
         nowNextTriggerAtMsRef.current = null;
-        setNowNextAppearanceSec((prev) => (prev === null ? prev : null));
         prevRepeatMinRef.current = repeatMin;
         return;
       }
@@ -1148,14 +714,10 @@ function BroadcastWorkspace() {
 
       const remainingSec = Math.ceil((nowNextTriggerAtMsRef.current - nowMs) / 1000);
       if (remainingSec <= 0) {
-        // Schedule next cycle FIRST to prevent double firing
         nowNextTriggerAtMsRef.current = nowMs + repeatMin * 60_000;
-        setNowNextAppearanceSec(repeatMin * 60);
         if (!currentlyVisible) {
           triggerNowWithAutoHide();
         }
-      } else {
-        setNowNextAppearanceSec((prev) => (prev === remainingSec ? prev : remainingSec));
       }
     };
 
@@ -1326,7 +888,7 @@ function BroadcastWorkspace() {
               activeSection === 'graphics' ? 'text-amber-400' : ''
             }`}
           >
-            Cortinillas
+            Rótulos
           </button>
           <button
             type="button"
@@ -1484,13 +1046,10 @@ function BroadcastWorkspace() {
               onSelectDateKey={engine.setActiveDateKey}
               onScrubPosition={(sec) => void engine.scrubCurrentPosition(sec)}
               onOpenInstantDay={() => openInstantModal('now')}
-              tickerVisible={effectiveTickerVisible}
               nowOverlayVisible={nowVisible}
               nextOverlayVisible={nextVisible}
-              tickerOverlayChannel={graphicsConfig.tickerOverlayChannel}
               nowOverlayChannel={graphicsConfig.nowPlayingOverlayChannel}
               nextOverlayChannel={graphicsConfig.upNextOverlayChannel}
-              onToggleTickerOverlay={() => void handleToggleTickerLive()}
               onToggleNowOverlay={() => void handleToggleNowPlayingLive()}
               onToggleNextOverlay={() => void handleToggleUpNextLive()}
             />
@@ -1513,6 +1072,10 @@ function BroadcastWorkspace() {
               onSendBlockOnAir={handleSendBlockFromGrid}
               onOpenInstantDay={() => openInstantModal('now')}
               onOpenCalendarPlanner={(dateKey) => openInstantModal('calendar', dateKey)}
+              trafficConfig={trafficConfig}
+              onAdvanceSeriesEpisode={(seriesId, nextIdx) => {
+                void store.advanceSeriesEpisodeCursor(seriesId, nextIdx);
+              }}
               readOnly={operatorLocked}
             />
           )}
@@ -1527,6 +1090,7 @@ function BroadcastWorkspace() {
               playlists={store.playlists}
               adPods={store.adPods}
               existingDays={store.scheduleDays}
+              trafficConfig={trafficConfig}
               onSaveTemplate={store.saveDayTemplate}
               onDeleteTemplate={store.deleteDayTemplate}
               onSaveGeneratedDays={store.saveGeneratedScheduleRange}
@@ -1541,27 +1105,16 @@ function BroadcastWorkspace() {
           {activeSection === 'graphics' && (
             <GraphicsTickerView
               config={graphicsConfig}
-              liveSnapshot={liveSnapshot}
+              snapshot={liveSnapshot}
               vmixConfig={store.vmixConfig}
-              vmixStatus={engine.vmixStatus}
-              overlayFeedback={overlayFeedback}
-              rssStatuses={rssStatuses}
-              rssLoading={rssLoading}
-              nowNextAppearanceSec={nowNextAppearanceSec}
-              onSaveConfig={handleSaveGraphicsConfig}
-              onRefreshRss={refreshRssFeeds}
-              onRefreshVmixInputs={engine.testVmixConnection}
-              onCreateBrowserInput={handleCreateBrowserInput}
-              onCreateNativeXamlInput={handleCreateNativeXamlInput}
-              onCreatePngOverlayInput={handleCreatePngOverlayInput}
-              onReloadBrowserInput={handleReloadBrowserInput}
-              onToggleTickerLive={handleToggleTickerLive}
-              onToggleNowPlayingLive={async (visible) => {
-                await handleToggleNowPlayingLive(visible);
+              onChangeConfig={handleSaveGraphicsConfig}
+              onToggleNowLive={(visible) => {
+                void handleToggleNowPlayingLive(visible);
               }}
-              onToggleUpNextLive={async (visible) => {
-                await handleToggleUpNextLive(visible);
+              onToggleNextLive={(visible) => {
+                void handleToggleUpNextLive(visible);
               }}
+              onPushVmixNowNextText={handlePushVmixNowNextText}
             />
           )}
 
@@ -1572,6 +1125,8 @@ function BroadcastWorkspace() {
               scheduleDays={store.scheduleDays}
               activeDateKey={engine.playout.dateKey}
               ownerId={store.user?.uid || 'local_operator'}
+              trafficConfig={trafficConfig}
+              onChangeTrafficConfig={handleSaveTrafficConfig}
               onSaveAdPod={store.saveAdPod}
               onDeleteAdPod={store.deleteAdPod}
               onTriggerAdBreakNow={handleTriggerAdFromManager}
@@ -1621,6 +1176,8 @@ function BroadcastWorkspace() {
           {activeSection === 'asrun' && (
             <AsRunLogView
               logs={engine.asRunLogs}
+              mediaItems={store.mediaItems}
+              trafficConfig={trafficConfig}
               onClearLogs={engine.clearAsRunLogs}
             />
           )}
@@ -1666,10 +1223,10 @@ function BroadcastWorkspace() {
 }
 
 export default function App() {
-  const overlayMode = useMemo<'ticker' | 'now' | 'next' | 'all' | null>(() => {
+  const overlayMode = useMemo<'now' | 'next' | 'all' | null>(() => {
     if (typeof window === 'undefined') return null;
     const raw = new URLSearchParams(window.location.search).get('overlay');
-    if (raw === 'ticker' || raw === 'now' || raw === 'next' || raw === 'all') {
+    if (raw === 'now' || raw === 'next' || raw === 'all') {
       return raw;
     }
     return null;

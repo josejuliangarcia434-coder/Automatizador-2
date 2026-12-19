@@ -20,6 +20,7 @@ import {
   secondsToTimecode,
   timecodeToSeconds,
 } from './timecode';
+import { selectTrafficSpotsForBreak, TrafficConfig } from './trafficConfig';
 
 export interface AutoGenerateParams {
   ownerId: string;
@@ -30,6 +31,7 @@ export interface AutoGenerateParams {
   seriesList: Series[];
   playlists: Playlist[];
   adPods?: AdPod[];
+  trafficConfig?: TrafficConfig;
   advanceSeriesCursors: boolean;
   forcedTemplateId?: string;
   skipUnassignedDays?: boolean;
@@ -291,7 +293,10 @@ function distributeAdWindowsIntoDay(
   adPodMap: Map<string, AdPod>,
   mediaMap: Map<string, MediaItem>,
   spotCursorMap: Record<string, number>,
-  maxDayEndSec: number
+  maxDayEndSec: number,
+  dateKey?: string,
+  trafficConfig?: TrafficConfig,
+  allMediaItems?: MediaItem[]
 ): {
   blocks: ScheduleBlock[];
   addedCues: number;
@@ -304,6 +309,7 @@ function distributeAdWindowsIntoDay(
   let addedCues = 0;
   let addedStandaloneBlocks = 0;
   let skippedBreaks = 0;
+  const dailySpotPlays: Record<string, number> = {};
 
   const sortedWindows = [...adWindows].sort(
     (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
@@ -333,18 +339,43 @@ function distributeAdWindowsIntoDay(
 
       // Resolve media items for this break
       const breakMedia: MediaItem[] = [];
+      let resolvedSpotIds: string[] | undefined;
       const cueMaxSpots =
         win.mode === 'single_spot_rotate'
           ? 1
           : win.spotsPerBreak && win.spotsPerBreak > 0
             ? win.spotsPerBreak
             : undefined;
-      if (win.mode === 'single_spot_rotate') {
+
+      if (trafficConfig && allMediaItems && dateKey) {
+        const selection = selectTrafficSpotsForBreak({
+          pod,
+          mediaItems: allMediaItems,
+          trafficConfig,
+          dateKey,
+          spotPlaysByMediaId: dailySpotPlays,
+          spotCursor: spotCursorMap[pod.id] || 0,
+          maxSpotsOverride: cueMaxSpots,
+          includeBumpers: win.mode !== 'single_spot_rotate',
+        });
+        spotCursorMap[pod.id] = selection.nextCursor;
+        selection.selectedSpotIds.forEach((id) => {
+          dailySpotPlays[id] = (dailySpotPlays[id] || 0) + 1;
+        });
+        resolvedSpotIds = selection.selectedSpotIds;
+        selection.queue.forEach((q) => {
+          const m = mediaMap.get(q.id);
+          if (m) breakMedia.push(m);
+        });
+      } else if (win.mode === 'single_spot_rotate') {
         if (pod.spotIds.length > 0) {
           const cur = spotCursorMap[pod.id] || 0;
           const spot = mediaMap.get(pod.spotIds[cur % pod.spotIds.length]);
           spotCursorMap[pod.id] = cur + 1;
-          if (spot) breakMedia.push(spot);
+          if (spot) {
+            breakMedia.push(spot);
+            resolvedSpotIds = [spot.id];
+          }
         } else if (pod.introMediaId) {
           const intro = mediaMap.get(pod.introMediaId);
           if (intro) breakMedia.push(intro);
@@ -355,6 +386,7 @@ function distributeAdWindowsIntoDay(
           if (intro) breakMedia.push(intro);
         }
         const validSpotIds = pod.spotIds.filter((sId) => mediaMap.has(sId));
+        const chosenIds: string[] = [];
         if (validSpotIds.length > 0) {
           const limit =
             win.spotsPerBreak && win.spotsPerBreak > 0
@@ -363,10 +395,14 @@ function distributeAdWindowsIntoDay(
           const cur = spotCursorMap[pod.id] || 0;
           for (let sIdx = 0; sIdx < limit; sIdx++) {
             const sp = mediaMap.get(validSpotIds[(cur + sIdx) % validSpotIds.length]);
-            if (sp) breakMedia.push(sp);
+            if (sp) {
+              breakMedia.push(sp);
+              chosenIds.push(sp.id);
+            }
           }
           spotCursorMap[pod.id] = (cur + limit) % validSpotIds.length;
         }
+        resolvedSpotIds = chosenIds;
         if (pod.outroMediaId) {
           const outro = mediaMap.get(pod.outroMediaId);
           if (outro) breakMedia.push(outro);
@@ -423,6 +459,10 @@ function distributeAdWindowsIntoDay(
                 offsetSec: offset,
                 adPodId: pod.id,
                 ...(cueMaxSpots ? { maxSpots: cueMaxSpots } : {}),
+                ...(resolvedSpotIds && resolvedSpotIds.length > 0 ? { resolvedSpotIds } : {}),
+                ...(trafficConfig && trafficConfig.targetPodDurationSec > 0
+                  ? { targetDurationSec: trafficConfig.targetPodDurationSec }
+                  : {}),
                 triggered: false,
               },
             ].sort((a, b) => a.offsetSec - b.offsetSec),
@@ -570,6 +610,7 @@ export function generateScheduleRange(
     seriesList,
     playlists,
     adPods = [],
+    trafficConfig,
     dayEndLimit,
     forcedTemplateId,
     skipUnassignedDays = false,
@@ -940,7 +981,10 @@ export function generateScheduleRange(
         adPodMap,
         mediaMap,
         spotCursors,
-        maxDayEndSec
+        maxDayEndSec,
+        dateKey,
+        trafficConfig,
+        mediaItems
       );
       dayBlocks = distributed.blocks;
       adBreakCues += distributed.addedCues;

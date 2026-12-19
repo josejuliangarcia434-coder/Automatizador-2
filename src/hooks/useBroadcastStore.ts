@@ -1394,8 +1394,15 @@ export function useBroadcastStore() {
     }
     let graphicsCfg: Record<string, unknown> | null = null;
     try {
-      const raw = localStorage.getItem('canalflow_graphics_ticker_cfg_v1');
+      const raw = localStorage.getItem('canalflow_graphics_overlays_v2');
       if (raw) graphicsCfg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Ignore
+    }
+    let trafficCfg: Record<string, unknown> | null = null;
+    try {
+      const raw = localStorage.getItem('canalflow_traffic_config_v1');
+      if (raw) trafficCfg = JSON.parse(raw) as Record<string, unknown>;
     } catch {
       // Ignore
     }
@@ -1413,6 +1420,7 @@ export function useBroadcastStore() {
       vmixConfig,
       localPrefs,
       graphicsConfig: graphicsCfg,
+      trafficConfig: trafficCfg,
     };
     return JSON.stringify(payload, null, 2);
   }, [
@@ -1433,6 +1441,7 @@ export function useBroadcastStore() {
         const parsed = JSON.parse(rawJson) as Partial<LocalWorkspaceSnapshot> & {
           localPrefs?: Record<string, unknown>;
           graphicsConfig?: Record<string, unknown>;
+          trafficConfig?: Record<string, unknown>;
         };
         if (!parsed || !Array.isArray(parsed.mediaItems) || !parsed.vmixConfig) {
           return { ok: false, message: 'El archivo no tiene el formato de respaldo CanalFlow válido.' };
@@ -1461,7 +1470,14 @@ export function useBroadcastStore() {
         }
         if (parsed.graphicsConfig && typeof parsed.graphicsConfig === 'object') {
           try {
-            localStorage.setItem('canalflow_graphics_ticker_cfg_v1', JSON.stringify(parsed.graphicsConfig));
+            localStorage.setItem('canalflow_graphics_overlays_v2', JSON.stringify(parsed.graphicsConfig));
+          } catch {
+            // Ignore
+          }
+        }
+        if (parsed.trafficConfig && typeof parsed.trafficConfig === 'object') {
+          try {
+            localStorage.setItem('canalflow_traffic_config_v1', JSON.stringify(parsed.trafficConfig));
           } catch {
             // Ignore
           }

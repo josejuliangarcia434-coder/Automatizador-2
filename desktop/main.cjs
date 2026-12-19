@@ -266,12 +266,12 @@ function parseRssXmlBasic(xml, fallbackSource, maxItems) {
 }
 
 function buildDesktopOverlayHtml(mode) {
-  const safeMode = mode === 'ticker' || mode === 'now' || mode === 'next' ? mode : 'all';
+  const safeMode = mode === 'now' || mode === 'next' ? mode : 'all';
   return `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
-<title>CanalFlow Overlay - ${safeMode}</title>
+<title>CanalFlow Rótulos - ${safeMode}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   :root, html, body { width: 100%; height: 100%; overflow: hidden; background: none !important; background-color: rgba(0, 0, 0, 0) !important; color-scheme: light !important; font-family: "Segoe UI", system-ui, Arial, sans-serif; user-select: none; }
@@ -284,34 +284,20 @@ function buildDesktopOverlayHtml(mode) {
   .card-time { font-family: Consolas, monospace; font-size: 13px; font-weight: 700; color: #fff; background: rgba(255,255,255,0.14); padding: 2px 8px; border-radius: 4px; }
   .card-title { font-size: 30px; font-weight: 800; line-height: 1.15; margin-top: 3px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card-sub { font-size: 16px; color: rgba(226,232,240,0.9); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #nowCard { left: 48px; bottom: ${safeMode === 'now' ? '56px' : '96px'}; }
-  #nextCard { ${safeMode === 'next' ? 'left: 48px; bottom: 56px;' : 'right: 48px; bottom: 96px;'} }
-  #tickerBar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: stretch; border-top: 3px solid #D97706; background: #0B1220; box-shadow: 0 -8px 28px rgba(0,0,0,0.45); opacity: 0; transform: translateY(100%); transition: opacity 0.3s ease, transform 0.3s ease; height: 54px; }
-  #tickerBar.visible { opacity: 1; transform: translateY(0); }
-  #tickerBadge { padding: 0 22px; display: flex; align-items: center; background: #D97706; color: #fff; font-weight: 800; font-size: 15px; letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; flex-shrink: 0; }
-  #tickerViewport { flex: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; position: relative; }
-  #tickerTrack { display: inline-flex; align-items: center; white-space: nowrap; width: max-content; font-weight: 600; font-size: 24px; color: #F8FAFC; animation: cfScroll 65s linear infinite; will-change: transform; }
-  #tickerTrack span { padding-right: 72px; flex-shrink: 0; }
-  #tickerClock { padding: 0 22px; display: flex; align-items: center; justify-content: center; font-family: Consolas, monospace; font-size: 22px; font-weight: 700; color: #F8FAFC; background: rgba(0,0,0,0.32); border-left: 1px solid rgba(255,255,255,0.16); flex-shrink: 0; }
-  @keyframes cfScroll { 0% { transform: translate3d(0,0,0); } 100% { transform: translate3d(-50%,0,0); } }
+  #nowCard { left: 48px; bottom: 56px; }
+  #nextCard { ${safeMode === 'next' ? 'left: 48px; bottom: 56px;' : 'right: 48px; bottom: 56px;'} }
 </style>
 </head>
 <body>
 <div class="stage">
   <div id="nowCard" class="card" style="background:rgba(11,18,32,0.92);"><div id="nowBar" class="card-bar" style="background:#D97706;"></div><div class="card-body"><div id="nowKicker" class="card-kicker" style="color:#D97706;">ESTÁS VIENDO</div><div id="nowTitle" class="card-title"></div><div id="nowSub" class="card-sub"></div></div></div>
   <div id="nextCard" class="card" style="background:rgba(11,18,32,0.92);"><div class="card-bar" style="background:#10B981;"></div><div class="card-body"><div class="card-kicker" style="color:#34D399;"><span id="nextLabel">A CONTINUACIÓN</span><span id="nextTime" class="card-time" style="display:none;"></span></div><div id="nextTitle" class="card-title"></div><div id="nextSub" class="card-sub"></div></div></div>
-  <div id="tickerBar"><div id="tickerBadge">NOTICIAS CATÓLICAS</div><div id="tickerViewport"><div id="tickerTrack"><span id="t1">Conectando con CanalFlow...</span><span id="t2" aria-hidden="true">Conectando con CanalFlow...</span></div></div><div id="tickerClock">00:00</div></div>
 </div>
 <script>
 (function(){
   const MODE=${JSON.stringify(safeMode)};
   const elNow=document.getElementById('nowCard'),elNowBar=document.getElementById('nowBar'),elNowKicker=document.getElementById('nowKicker'),elNowTitle=document.getElementById('nowTitle'),elNowSub=document.getElementById('nowSub');
   const elNext=document.getElementById('nextCard'),elNextLabel=document.getElementById('nextLabel'),elNextTime=document.getElementById('nextTime'),elNextTitle=document.getElementById('nextTitle'),elNextSub=document.getElementById('nextSub');
-  const elTicker=document.getElementById('tickerBar'),elBadge=document.getElementById('tickerBadge'),elTrack=document.getElementById('tickerTrack'),elT1=document.getElementById('t1'),elT2=document.getElementById('t2'),elClock=document.getElementById('tickerClock');
-  let lastText='',lastSpeed=0;
-  function pad(n){return n<10?'0'+n:''+n;}
-  function tick(){const d=new Date();elClock.textContent=pad(d.getHours())+':'+pad(d.getMinutes());}
-  tick();setInterval(tick,1000);
   function hexAlpha(hex,a){if(!hex||!/^#[0-9a-f]{6}$/i.test(hex))return 'rgba(11,18,32,'+a+')';return 'rgba('+parseInt(hex.slice(1,3),16)+','+parseInt(hex.slice(3,5),16)+','+parseInt(hex.slice(5,7),16)+','+a+')';}
   const params=new URLSearchParams(window.location.search);
   const urlBg=(params.get('bg')||'').toLowerCase();
@@ -325,32 +311,16 @@ function buildDesktopOverlayHtml(mode) {
   function apply(p){
     const cfg=(p&&p.config)||{},live=(p&&p.snapshot)||{};
     applyKeyBackground(cfg.overlayKeyMode);
-    const bg=cfg.tickerBgColor||'#0B1220',accent=cfg.tickerAccentColor||'#D97706',txt=cfg.tickerTextColor||'#F8FAFC';
-    const fs=Math.max(14,Math.min(40,Number(cfg.tickerFontSizePx)||22)),sp=Math.max(20,Math.min(240,Number(cfg.tickerSpeedSec)||65));
-    const sep=cfg.tickerSeparator||'   \\u2726   ';
-    const tickerOn=(MODE==='ticker'||MODE==='all')&&(live.tickerVisible!==undefined?Boolean(live.tickerVisible):(cfg.tickerEnabled!==false));
-    elTicker.classList.toggle('visible',tickerOn);
-    elTicker.style.background=bg;elTicker.style.borderTopColor=accent;elTicker.style.height=Math.max(46,Math.round(fs*2.25))+'px';
-    elBadge.style.background=accent;elBadge.style.fontSize=Math.max(12,Math.round(fs*0.62))+'px';
+    const bg=cfg.bgColor||'#0B1220',accent=cfg.accentColor||'#D97706',txt=cfg.textColor||'#F8FAFC';
     const pref=(cfg.showStationBadge!==false&&live.stationName)?String(live.stationName).split('·')[0].trim()+' · ':'';
-    elBadge.textContent=pref+(cfg.tickerLabel||'NOTICIAS CATÓLICAS');
-    elClock.style.display=cfg.showClockInTicker===false?'none':'flex';elClock.style.color=txt;elClock.style.fontSize=Math.max(15,Math.round(fs*0.88))+'px';
-    const manual=Array.isArray(cfg.tickerManualMessages)?cfg.tickerManualMessages.map(s=>String(s||'').trim()).filter(Boolean):[];
-    const heads=Array.isArray(live.headlines)?live.headlines.map(h=>String((h&&h.title)||'').trim()).filter(Boolean):[];
-    const comb=manual.concat(heads);
-    const full=(comb.length>0?comb.join(sep):'Señal en vivo · CanalFlow vMix')+sep;
-    elTrack.style.color=txt;elTrack.style.fontSize=fs+'px';
-    if(full!==lastText){lastText=full;elT1.textContent=full;elT2.textContent=full;}
-    if(sp!==lastSpeed){lastSpeed=sp;elTrack.style.animationDuration=sp+'s';}
-    elTrack.style.animationPlayState=tickerOn?'running':'paused';
     elNow.style.background=hexAlpha(bg,0.92);elNowBar.style.background=accent;elNowKicker.style.color=accent;
-    elNowKicker.textContent=cfg.nowPlayingLabel||'ESTÁS VIENDO';elNowTitle.style.color=txt;elNowTitle.textContent=live.nowTitle||live.stationName||'En emisión';
+    elNowKicker.textContent=pref+(cfg.nowPlayingLabel||'ESTÁS VIENDO');elNowTitle.style.color=txt;elNowTitle.textContent=live.nowTitle||live.stationName||'En emisión';
     elNowSub.textContent=live.nowSubtitle||'';elNowSub.style.display=live.nowSubtitle?'block':'none';
-    elNow.classList.toggle('visible',(MODE==='now'||MODE==='all')&&Boolean(MODE==='now'?(live.nowVisible!==false&&live.nowTitle):(live.nowVisible&&live.nowTitle)));
+    elNow.classList.toggle('visible',(MODE==='now'||MODE==='all')&&Boolean(live.nowVisible&&live.nowTitle&&!live.isAdBreak));
     elNext.style.background=hexAlpha(bg,0.92);elNextLabel.textContent=cfg.upNextLabel||'A CONTINUACIÓN';elNextTitle.style.color=txt;elNextTitle.textContent=live.nextTitle||'';
     elNextSub.textContent=live.nextSubtitle||'';elNextSub.style.display=live.nextSubtitle?'block':'none';
     const nt=live.nextStartTime?String(live.nextStartTime).slice(0,5):'';elNextTime.textContent=nt;elNextTime.style.display=nt?'inline-block':'none';
-    elNext.classList.toggle('visible',(MODE==='next'||MODE==='all')&&Boolean(MODE==='next'?(live.nextVisible!==false&&live.nextTitle):(live.nextVisible&&live.nextTitle)));
+    elNext.classList.toggle('visible',(MODE==='next'||MODE==='all')&&Boolean(live.nextVisible&&live.nextTitle&&!live.isAdBreak));
   }
   async function poll(){try{const r=await fetch('/api/graphics/state',{cache:'no-store'});if(r.ok){apply(await r.json());return;}}catch(_){}apply(null);}
   apply(null);poll();setInterval(poll,1000);
@@ -394,38 +364,11 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
     const base = String(name || fallback).replace(/[^a-zA-Z0-9._-]/g, '_');
     return base.toLowerCase().endsWith(allowedExt) ? base : fallback;
   };
-  const escapeXmlOut = (text) =>
-    String(text || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&apos;');
+
   const getOverlayAssetsDir = () => {
     const dir = path.join(app.getPath('userData'), 'canalflow-overlays');
     fs.mkdirSync(dir, { recursive: true });
     return dir;
-  };
-  const buildDesktopTickerRows = () => {
-    const cfg = liveGraphicsState.config || {};
-    const live = liveGraphicsState.snapshot || {};
-    const badge = String(cfg.tickerLabel || 'NOTICIAS CATÓLICAS');
-    const nowTitle = String(live.nowTitle || live.stationName || 'En emisión');
-    const nextTitle = String(live.nextTitle || '');
-    const nextTime = live.nextStartTime ? String(live.nextStartTime).slice(0, 5) : '';
-    const manual = Array.isArray(cfg.tickerManualMessages)
-      ? cfg.tickerManualMessages.map((s) => String(s || '').trim()).filter(Boolean)
-      : [];
-    const heads = Array.isArray(live.headlines)
-      ? live.headlines.filter((h) => h && String(h.title || '').trim())
-      : [];
-    const rows = [];
-    manual.forEach((m) => rows.push({ badge, source: 'Canal', text: m, nowTitle, nextTitle, nextTime }));
-    heads.forEach((h) => rows.push({ badge, source: String(h.source || 'Noticias'), text: String(h.title).trim(), nowTitle, nextTitle, nextTime }));
-    if (rows.length === 0) {
-      rows.push({ badge, source: 'CanalFlow', text: 'Señal en vivo · Noticias católicas', nowTitle, nextTitle, nextTime });
-    }
-    return rows;
   };
   if (pathname.startsWith('/api/graphics/save-xaml/') && req.method === 'POST') {
     const mode = pathname.replace('/api/graphics/save-xaml/', '').trim().toLowerCase();
@@ -459,20 +402,7 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
     res.end(JSON.stringify({ ok: true, filePath }));
     return true;
   }
-  if (pathname === '/api/rss/ticker.json') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(buildDesktopTickerRows()));
-    return true;
-  }
-  if (pathname === '/api/rss/ticker.xml') {
-    const rows = buildDesktopTickerRows();
-    const xml = '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>CanalFlow Ticker</title>' +
-      rows.map((r) => '<item><title>' + escapeXmlOut(r.text) + '</title><source>' + escapeXmlOut(r.source) + '</source><badge>' + escapeXmlOut(r.badge) + '</badge><nowTitle>' + escapeXmlOut(r.nowTitle) + '</nowTitle><nextTitle>' + escapeXmlOut(r.nextTitle) + '</nextTitle><nextTime>' + escapeXmlOut(r.nextTime) + '</nextTime></item>').join('') +
-      '</channel></rss>';
-    res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(xml);
-    return true;
-  }
+
   if (pathname === '/api/rss') {
     const target = (reqUrl.searchParams.get('url') || '').trim();
     const limit = Math.max(1, Math.min(30, Number(reqUrl.searchParams.get('limit')) || 12));

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   CalendarDays,
   ChevronDown,
   ChevronUp,
@@ -9,8 +10,11 @@ import {
   Lock,
   Plus,
   Radio,
+  Repeat,
   Search,
+  Sparkles,
   Trash2,
+  Tv,
   Zap,
 } from 'lucide-react';
 import {
@@ -25,6 +29,7 @@ import {
   addDaysToDateKey,
   computeBlockEndTimeWithAds,
   computeBlockTotalDurationWithAds,
+  DAY_NAMES_SHORT,
   formatDateSpanish,
   formatDurationCompact,
   generateId,
@@ -37,6 +42,12 @@ import {
 import { getItemCategoryLabel } from '../utils/mediaCategories';
 import { getLiturgicalDayInfo, LiturgicalColorId } from '../utils/liturgicalCalendar';
 import { exportScheduleToM3U, exportScheduleToVmixCsv } from '../utils/vmixApi';
+import {
+  auditScheduleDay247,
+  fillScheduleGapsWithPool,
+  injectTopOfHourIdents,
+} from '../utils/broadcastAudit';
+import { DEFAULT_TRAFFIC_CONFIG, TrafficConfig } from '../utils/trafficConfig';
 
 const LITURGICAL_DOT_CLASS: Record<LiturgicalColorId, string> = {
   morado: 'bg-violet-500',
@@ -58,6 +69,8 @@ interface ScheduleGridViewProps {
   activePlayoutDateKey?: string;
   isPlayoutRunning?: boolean;
   readOnly?: boolean;
+  trafficConfig?: TrafficConfig;
+  onAdvanceSeriesEpisode?: (seriesId: string, nextIdx: number) => void;
   onSaveDay: (day: ScheduleDay) => Promise<void>;
   onClearScheduleRange: (
     startDateKey: string,
@@ -81,6 +94,8 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
   activePlayoutDateKey,
   isPlayoutRunning,
   readOnly = false,
+  trafficConfig = DEFAULT_TRAFFIC_CONFIG,
+  onAdvanceSeriesEpisode,
   onSaveDay,
   onClearScheduleRange,
   onSendBlockOnAir,
@@ -123,12 +138,26 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
 
   // Drag-and-drop catalog & row reorder state
   const [catalogOpen, setCatalogOpen] = useState(true);
+  const [catalogTab, setCatalogTab] = useState<'media' | 'series'>('series');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogCatFilter, setCatalogCatFilter] = useState<string>('all');
   const [draggingMediaId, setDraggingMediaId] = useState<string | null>(null);
+  const [draggingSeriesId, setDraggingSeriesId] = useState<string | null>(null);
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const [dropTargetBlockId, setDropTargetBlockId] = useState<string | null>(null);
   const [isTableDropOver, setIsTableDropOver] = useState(false);
+
+  // 24/7 Audit & Series Daily Propagation state
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditNotice, setAuditNotice] = useState<string | null>(null);
+  const [propSeriesId, setPropSeriesId] = useState<string | null>(null);
+  const [propStartDate, setPropStartDate] = useState<string>(selectedDateKey);
+  const [propStartTime, setPropStartTime] = useState<string>('18:00:00');
+  const [propDaysCount, setPropDaysCount] = useState<7 | 14 | 30>(7);
+  const [propFixedTime, setPropFixedTime] = useState<boolean>(true);
+  const [propAdPodId, setPropAdPodId] = useState<string>(adPods[0]?.id || '');
+  const [propRespectAirDays, setPropRespectAirDays] = useState<boolean>(true);
+  const [propBusy, setPropBusy] = useState(false);
 
   const mediaMap = useMemo(() => new Map(mediaItems.map((m) => [m.id, m])), [mediaItems]);
   const adPodMap = useMemo(() => new Map(adPods.map((p) => [p.id, p])), [adPods]);
@@ -152,6 +181,14 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
     });
   }, [catalogCatFilter, catalogSearch, mediaItems]);
 
+  const filteredCatalogSeries = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    return seriesList.filter((s) => {
+      if (!q) return true;
+      return s.title.toLowerCase().includes(q) || (s.synopsis || '').toLowerCase().includes(q);
+    });
+  }, [catalogSearch, seriesList]);
+
   const currentDay: ScheduleDay = useMemo(() => {
     const found = scheduleDays.find((d) => d.dateKey === selectedDateKey);
     if (found) return found;
@@ -163,6 +200,11 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
       totalDurationSec: 0,
     };
   }, [ownerId, scheduleDays, selectedDateKey]);
+
+  const audit247 = useMemo(
+    () => auditScheduleDay247(currentDay, adPods, mediaItems, trafficConfig),
+    [adPods, currentDay, mediaItems, trafficConfig]
+  );
 
   const currentDayTotalWithAds = useMemo(() => {
     return currentDay.blocks.reduce(
@@ -433,6 +475,223 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
     });
   };
 
+  const insertSeriesIntoSchedule = async (seriesId: string, beforeBlockId?: string | null) => {
+    if (readOnly) return;
+    const ser = seriesList.find((s) => s.id === seriesId);
+    if (!ser || ser.episodes.length === 0) return;
+
+    const baseBlocks = [...currentDay.blocks];
+    let startTimeStr = lastBlockEndWithAds || normalizeHHMMSS(newStartTime || '18:00:00');
+    if (beforeBlockId) {
+      const targetIdx = baseBlocks.findIndex((b) => b.id === beforeBlockId);
+      if (targetIdx === 0) {
+        startTimeStr = baseBlocks[0].startTime;
+      } else if (targetIdx > 0) {
+        startTimeStr = computeBlockEndTimeWithAds(baseBlocks[targetIdx - 1], adPodMap, mediaMap);
+      }
+    }
+
+    const epIdx = ser.nextEpisodeIndex % ser.episodes.length;
+    const ep = ser.episodes[epIdx];
+    const newBlk: ScheduleBlock = {
+      id: generateId('blk'),
+      startTime: startTimeStr,
+      durationSec: ep.durationSec,
+      title: ser.title,
+      subtitle: `T${ep.season}·E${String(ep.episodeNumber).padStart(2, '0')} — ${ep.title}`,
+      category: 'program',
+      sourceType: 'series_episode',
+      isFixedTime: !beforeBlockId,
+      filePath: ep.filePath,
+      vmixInputName: ep.vmixInputName,
+      seriesId: ser.id,
+      episodeIndex: epIdx,
+      allowAdInterrupt: true,
+      adBreaks: [],
+    };
+
+    if (beforeBlockId) {
+      const targetIdx = baseBlocks.findIndex((b) => b.id === beforeBlockId);
+      if (targetIdx >= 0) {
+        baseBlocks.splice(targetIdx, 0, newBlk);
+      } else {
+        baseBlocks.push(newBlk);
+      }
+    } else {
+      baseBlocks.push(newBlk);
+    }
+
+    const updatedBlocks = beforeBlockId
+      ? recalculateSequentialBlocks(baseBlocks)
+      : [...baseBlocks].sort(
+          (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
+        );
+
+    await onSaveDay({
+      ...currentDay,
+      blocks: updatedBlocks,
+      totalDurationSec: updatedBlocks.reduce((acc, b) => acc + b.durationSec, 0),
+    });
+    setAuditNotice(
+      `Serie "${ser.title}" (T${ep.season}·E${String(ep.episodeNumber).padStart(2, '0')}) agregada a las ${startTimeStr}.`
+    );
+  };
+
+  const openSeriesPropagation = (seriesId: string, preferredStartTime?: string) => {
+    const ser = seriesList.find((s) => s.id === seriesId);
+    if (!ser) return;
+    setPropSeriesId(seriesId);
+    setPropStartDate(selectedDateKey);
+    setPropStartTime(normalizeHHMMSS(preferredStartTime || newStartTime || '18:00:00'));
+    setPropFixedTime(true);
+    setPropRespectAirDays(true);
+    setPropAdPodId(adPods[0]?.id || '');
+  };
+
+  const handleConfirmPropagateSeries = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (readOnly || !propSeriesId) return;
+    const ser = seriesList.find((s) => s.id === propSeriesId);
+    if (!ser || ser.episodes.length === 0) return;
+
+    setPropBusy(true);
+    try {
+      const startNorm = normalizeHHMMSS(propStartTime);
+      let cursorIdx = ser.nextEpisodeIndex % ser.episodes.length;
+      let scheduledCount = 0;
+
+      for (let d = 0; d < propDaysCount; d++) {
+        const dk = addDaysToDateKey(propStartDate, d);
+        const [yy, mm, dd] = dk.split('-').map(Number);
+        const jsDow = new Date(yy, (mm || 1) - 1, dd || 1).getDay();
+        const monZeroDow = (jsDow + 6) % 7; // Series.airDays: 0 = Lun .. 6 = Dom
+        if (
+          propRespectAirDays &&
+          ser.airDays &&
+          ser.airDays.length > 0 &&
+          !ser.airDays.includes(monZeroDow)
+        ) {
+          continue;
+        }
+
+        const epIdx = cursorIdx % ser.episodes.length;
+        const ep = ser.episodes[epIdx];
+        cursorIdx += 1;
+
+        const existingDay: ScheduleDay = scheduleDays.find((day) => day.dateKey === dk) || {
+          id: dk,
+          ownerId,
+          dateKey: dk,
+          blocks: [],
+          totalDurationSec: 0,
+        };
+
+        const adBreaks =
+          propAdPodId && ep.durationSec >= 900
+            ? [
+                {
+                  id: generateId('cue'),
+                  offsetSec: Math.round(ep.durationSec / 2),
+                  adPodId: propAdPodId,
+                  maxSpots: trafficConfig.defaultSpotsPerBreak || 2,
+                  triggered: false,
+                },
+              ]
+            : [];
+
+        const newBlk: ScheduleBlock = {
+          id: generateId('blk'),
+          startTime: startNorm,
+          durationSec: ep.durationSec,
+          title: ser.title,
+          subtitle: `T${ep.season}·E${String(ep.episodeNumber).padStart(2, '0')} — ${ep.title}`,
+          category: 'program',
+          sourceType: 'series_episode',
+          isFixedTime: propFixedTime,
+          filePath: ep.filePath,
+          vmixInputName: ep.vmixInputName,
+          seriesId: ser.id,
+          episodeIndex: epIdx,
+          allowAdInterrupt: true,
+          adBreaks,
+        };
+
+        // Avoid duplicate exact series slot at same time; replace only if same seriesId & startTime
+        const filtered = existingDay.blocks.filter(
+          (b) => !(b.seriesId === ser.id && normalizeHHMMSS(b.startTime) === startNorm)
+        );
+        const merged = [...filtered, newBlk].sort(
+          (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
+        );
+
+        await onSaveDay({
+          ...existingDay,
+          blocks: merged,
+          totalDurationSec: merged.reduce((acc, b) => acc + b.durationSec, 0),
+        });
+        scheduledCount += 1;
+      }
+
+      if (onAdvanceSeriesEpisode && scheduledCount > 0) {
+        onAdvanceSeriesEpisode(ser.id, cursorIdx % ser.episodes.length);
+      }
+
+      setAuditNotice(
+        `Serie "${ser.title}" propagada en ${scheduledCount} día(s) a las ${startNorm} (capítulos consecutivos automáticos).`
+      );
+      setPropSeriesId(null);
+    } finally {
+      setPropBusy(false);
+    }
+  };
+
+  const handleAutoFillGaps = async () => {
+    if (readOnly) return;
+    const fillerPool =
+      trafficConfig.topUpFillerIds.length > 0
+        ? trafficConfig.topUpFillerIds
+        : mediaItems.filter((m) => m.category === 'bumper').map((m) => m.id);
+    const { updatedDay, filledBlocksCount, filledSeconds } = fillScheduleGapsWithPool({
+      day: currentDay,
+      fillerPoolIds: fillerPool,
+      stationIdentId: trafficConfig.stationIdentId,
+      adPods,
+      mediaItems,
+      minGapSec: 10,
+    });
+    if (filledBlocksCount === 0) {
+      setAuditNotice(
+        'No se insertó relleno: sin huecos > 10s o falta definir videos de relleno / cortinillas en Publicidad > Tráfico y Reglas TV.'
+      );
+      return;
+    }
+    await onSaveDay(updatedDay);
+    setAuditNotice(
+      `Se rellenaron ${filledBlocksCount} hueco(s) (${formatDurationCompact(filledSeconds)}) para evitar pantalla negra.`
+    );
+  };
+
+  const handleInjectTopOfHour = async () => {
+    if (readOnly) return;
+    if (!trafficConfig.stationIdentId) {
+      setAuditNotice(
+        'Configura primero el "ID de Estación (:00)" en Publicidad > Tráfico y Reglas TV.'
+      );
+      return;
+    }
+    const { updatedDay, addedCount } = injectTopOfHourIdents({
+      day: currentDay,
+      stationIdentId: trafficConfig.stationIdentId,
+      mediaItems,
+    });
+    if (addedCount === 0) {
+      setAuditNotice('Ya existen IDs de Estación en cada hora programada o la parrilla está vacía.');
+      return;
+    }
+    await onSaveDay(updatedDay);
+    setAuditNotice(`Se insertaron ${addedCount} identificaciones de canal en las horas en punto (:00).`);
+  };
+
   const reorderExistingBlock = async (sourceBlockId: string, targetBlockId: string) => {
     if (readOnly) return;
     if (sourceBlockId === targetBlockId) return;
@@ -459,6 +718,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
 
   const clearDragState = () => {
     setDraggingMediaId(null);
+    setDraggingSeriesId(null);
     setDraggingBlockId(null);
     setDropTargetBlockId(null);
     setIsTableDropOver(false);
@@ -898,25 +1158,311 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
         </form>
       )}
 
-      {/* Collapsible Drag-and-Drop Catalog Strip */}
+      {auditNotice && (
+        <div className="bg-sky-950/30 border border-sky-700/60 rounded-lg px-4 py-2.5 text-xs text-sky-200 flex items-center justify-between gap-3">
+          <span>{auditNotice}</span>
+          <button
+            type="button"
+            onClick={() => setAuditNotice(null)}
+            className="text-sky-300 hover:text-white underline shrink-0"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {/* Collapsible 24/7 TV Audit & Dayparts Panel */}
+      <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setAuditOpen((v) => !v)}
+            className="flex items-center gap-2 text-xs font-semibold text-white hover:text-amber-300 transition-colors"
+          >
+            {auditOpen ? (
+              <ChevronUp className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-emerald-400" />
+            )}
+            <Activity className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Auditoría 24/7 y Franjas Horarias</span>
+            <span
+              className={`ml-1 font-mono text-[11px] px-2 py-0.5 rounded border ${
+                audit247.healthScore >= 85
+                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                  : audit247.healthScore >= 60
+                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-300'
+                    : 'border-red-500/40 bg-red-950/40 text-red-300'
+              }`}
+            >
+              Salud: {audit247.healthScore}/100 · {audit247.coverage24hPct}% 24h
+            </span>
+          </button>
+
+          {!readOnly && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleAutoFillGaps()}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium rounded-md flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3 text-amber-400" />
+                Rellenar Huecos ({audit247.gapCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleInjectTopOfHour()}
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium rounded-md flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Tv className="w-3 h-3 text-sky-400" />
+                Insertar ID Estación (:00)
+              </button>
+            </div>
+          )}
+        </div>
+
+        {auditOpen && (
+          <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3">
+                <div className="text-[11px] text-slate-400">Huecos de aire muerto</div>
+                <div
+                  className={`font-mono text-base font-semibold mt-0.5 ${
+                    audit247.gapCount === 0 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {audit247.gapCount} ({formatDurationCompact(audit247.totalGapSec)})
+                </div>
+              </div>
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3">
+                <div className="text-[11px] text-slate-400">Solapamientos</div>
+                <div
+                  className={`font-mono text-base font-semibold mt-0.5 ${
+                    audit247.overlapCount === 0 ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {audit247.overlapCount}
+                </div>
+              </div>
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3">
+                <div className="text-[11px] text-slate-400">Títulos seguidos repetidos</div>
+                <div
+                  className={`font-mono text-base font-semibold mt-0.5 ${
+                    audit247.repeatedBackToBack.length === 0 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {audit247.repeatedBackToBack.length}
+                </div>
+              </div>
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3">
+                <div className="text-[11px] text-slate-400">
+                  Horas &gt; {trafficConfig.maxCommercialMinPerHour}m pub.
+                </div>
+                <div
+                  className={`font-mono text-base font-semibold mt-0.5 ${
+                    audit247.overLimitHours.length === 0 ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {audit247.overLimitHours.length === 0
+                    ? 'OK'
+                    : audit247.overLimitHours.map((h) => `${String(h).padStart(2, '0')}h`).join(', ')}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {audit247.dayparts.map((row) => (
+                <div
+                  key={row.daypart.id}
+                  className="bg-[#0B0F17] border border-slate-800 rounded-lg p-2.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-white">{row.daypart.label}</span>
+                    <span className="font-mono text-slate-300">
+                      {row.coveragePct}% · {row.blockCount} bloq · {row.adMinutes}m pub
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        row.coveragePct >= 90
+                          ? 'bg-emerald-500'
+                          : row.coveragePct >= 50
+                            ? 'bg-amber-500'
+                            : 'bg-red-500'
+                      }`}
+                      style={{ width: `${row.coveragePct}%` }}
+                    />
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate">
+                    {secondsToTimecode(row.daypart.startSec).slice(0, 5)}–
+                    {secondsToTimecode(row.daypart.endSec).slice(0, 5)} · {row.daypart.roleHint}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Inline Series Daily Propagation Panel */}
+      {!readOnly && propSeriesId && (
+        <form
+          onSubmit={handleConfirmPropagateSeries}
+          className="bg-[#111827] border border-sky-700/70 rounded-xl p-4 space-y-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-white flex items-center gap-2">
+                <Repeat className="w-4 h-4 text-sky-400" />
+                Propagar Serie en Emisión Diaria:{' '}
+                <span className="text-sky-300">
+                  {seriesList.find((s) => s.id === propSeriesId)?.title}
+                </span>
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Inserta un capítulo consecutivo por día sin borrar los demás programas ya armados.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPropSeriesId(null)}
+              className="text-slate-400 hover:text-white text-xs"
+            >
+              Cerrar
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Desde fecha</label>
+              <input
+                type="date"
+                value={propStartDate}
+                onChange={(e) => setPropStartDate(e.target.value || selectedDateKey)}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Hora fija</label>
+              <input
+                type="text"
+                value={propStartTime}
+                onChange={(e) => setPropStartTime(e.target.value)}
+                placeholder="18:00:00"
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Alcance</label>
+              <div className="flex gap-1">
+                {([7, 14, 30] as const).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setPropDaysCount(n)}
+                    className={`flex-1 py-1.5 rounded-md font-mono font-medium border ${
+                      propDaysCount === n
+                        ? 'bg-sky-600 border-sky-500 text-white'
+                        : 'bg-[#0B0F17] border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {n}d
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400 block">Tanda corte medio</label>
+              <select
+                value={propAdPodId}
+                onChange={(e) => setPropAdPodId(e.target.value)}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              >
+                <option value="">Sin cortes</option>
+                {adPods.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={propFixedTime}
+                  onChange={(e) => setPropFixedTime(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                Horario Fijo
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer block">
+                <input
+                  type="checkbox"
+                  checked={propRespectAirDays}
+                  onChange={(e) => setPropRespectAirDays(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                Respetar días de serie
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={propBusy}
+              className="w-full py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold rounded-lg whitespace-nowrap"
+            >
+              {propBusy ? 'Propagando...' : `Programar ${propDaysCount} días`}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Collapsible Drag-and-Drop Catalog Strip (Series & Videos) */}
       {!readOnly && (
         <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
           <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80">
-            <button
-              type="button"
-              onClick={() => setCatalogOpen((v) => !v)}
-              className="flex items-center gap-2 text-xs font-semibold text-white hover:text-amber-300 transition-colors"
-            >
-              {catalogOpen ? (
-                <ChevronUp className="w-4 h-4 text-amber-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-amber-400" />
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setCatalogOpen((v) => !v)}
+                className="flex items-center gap-2 text-xs font-semibold text-white hover:text-amber-300 transition-colors"
+              >
+                {catalogOpen ? (
+                  <ChevronUp className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-amber-400" />
+                )}
+                <span>Arrastrar a la parrilla</span>
+              </button>
+
+              {catalogOpen && (
+                <div className="flex items-center gap-1 p-0.5 bg-[#0B0F17] border border-slate-800 rounded-lg text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogTab('series')}
+                    className={`px-2.5 py-1 rounded font-medium whitespace-nowrap ${
+                      catalogTab === 'series'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Series ({filteredCatalogSeries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogTab('media')}
+                    className={`px-2.5 py-1 rounded font-medium whitespace-nowrap ${
+                      catalogTab === 'media'
+                        ? 'bg-amber-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Videos ({filteredCatalogMedia.length})
+                  </button>
+                </div>
               )}
-              <span>Arrastrar videos a la parrilla diaria</span>
-              <span className="font-mono text-[10px] text-slate-400 font-normal">
-                ({filteredCatalogMedia.length} disponibles)
-              </span>
-            </button>
+            </div>
 
             {catalogOpen && (
               <div className="flex flex-wrap items-center gap-2">
@@ -926,30 +1472,107 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                     type="text"
                     value={catalogSearch}
                     onChange={(e) => setCatalogSearch(e.target.value)}
-                    placeholder="Buscar video..."
+                    placeholder={catalogTab === 'series' ? 'Buscar serie...' : 'Buscar video...'}
                     className="bg-[#0B0F17] border border-slate-700 rounded-lg pl-8 pr-2.5 py-1 text-[11px] text-white w-44"
                   />
                 </div>
-                <select
-                  value={catalogCatFilter}
-                  onChange={(e) => setCatalogCatFilter(e.target.value)}
-                  aria-label="Filtrar catálogo por categoría"
-                  className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
-                >
-                  <option value="all">Todas</option>
-                  {mediaCategories.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                {catalogTab === 'media' && (
+                  <select
+                    value={catalogCatFilter}
+                    onChange={(e) => setCatalogCatFilter(e.target.value)}
+                    aria-label="Filtrar catálogo por categoría"
+                    className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+                  >
+                    <option value="all">Todas</option>
+                    {mediaCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             )}
           </div>
 
           {catalogOpen && (
             <div className="p-3">
-              {filteredCatalogMedia.length === 0 ? (
+              {catalogTab === 'series' ? (
+                filteredCatalogSeries.length === 0 ? (
+                  <div className="text-[11px] text-slate-500 text-center py-3">
+                    No hay series registradas todavía. Crea una en la sección "Series" para arrastrarla o propagarla diario.
+                  </div>
+                ) : (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {filteredCatalogSeries.map((ser) => {
+                      const nextIdx =
+                        ser.episodes.length > 0 ? ser.nextEpisodeIndex % ser.episodes.length : 0;
+                      const nextEp = ser.episodes[nextIdx];
+                      const daysLabel =
+                        ser.airDays && ser.airDays.length === 7
+                          ? 'Diario'
+                          : (ser.airDays || []).map((d) => DAY_NAMES_SHORT[d]).join('·') || 'Sin días';
+                      return (
+                        <div
+                          key={ser.id}
+                          draggable={ser.episodes.length > 0}
+                          onDragStart={(e) => {
+                            setDraggingSeriesId(ser.id);
+                            setDraggingMediaId(null);
+                            setDraggingBlockId(null);
+                            e.dataTransfer.setData('application/x-canalflow-series', ser.id);
+                            e.dataTransfer.effectAllowed = 'copy';
+                          }}
+                          onDragEnd={clearDragState}
+                          className={`shrink-0 w-64 bg-[#0B0F17] border rounded-lg px-2.5 py-2 flex items-center gap-2 select-none transition-colors ${
+                            ser.episodes.length > 0
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : 'opacity-50'
+                          } ${
+                            draggingSeriesId === ser.id
+                              ? 'border-sky-500 bg-sky-950/20 opacity-75'
+                              : 'border-slate-800 hover:border-sky-500/60'
+                          }`}
+                        >
+                          <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold text-white truncate">
+                              {ser.title}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono truncate">
+                              {ser.episodes.length} cap ·{' '}
+                              {nextEp
+                                ? `Sig: T${nextEp.season}·E${String(nextEp.episodeNumber).padStart(2, '0')}`
+                                : 'Sin capítulos'}{' '}
+                              · {daysLabel}
+                            </div>
+                          </div>
+                          {ser.episodes.length > 0 && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openSeriesPropagation(ser.id)}
+                                title={`Propagar "${ser.title}" en varios días`}
+                                className="px-1.5 py-1 rounded bg-sky-900/50 hover:bg-sky-600 text-sky-300 hover:text-white text-[10px] font-medium transition-colors"
+                              >
+                                Diario
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void insertSeriesIntoSchedule(ser.id, null)}
+                                title={`Agregar próximo capítulo de "${ser.title}"`}
+                                className="p-1 rounded bg-slate-800 hover:bg-sky-600 text-sky-300 hover:text-white transition-colors"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : filteredCatalogMedia.length === 0 ? (
                 <div className="text-[11px] text-slate-500 text-center py-3">
                   No hay videos que coincidan con el filtro actual.
                 </div>
@@ -961,6 +1584,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                       draggable
                       onDragStart={(e) => {
                         setDraggingMediaId(m.id);
+                        setDraggingSeriesId(null);
                         setDraggingBlockId(null);
                         e.dataTransfer.setData('application/x-canalflow-media', m.id);
                         e.dataTransfer.effectAllowed = 'copy';
@@ -1016,13 +1640,17 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
         onDrop={(e) => {
           if (readOnly) return;
           e.preventDefault();
+          const seriesId =
+            e.dataTransfer.getData('application/x-canalflow-series') || draggingSeriesId;
           const mediaId =
             e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
           const blockId =
             e.dataTransfer.getData('application/x-canalflow-block-id') || draggingBlockId;
           const targetId = dropTargetBlockId;
           clearDragState();
-          if (mediaId) {
+          if (seriesId) {
+            void insertSeriesIntoSchedule(seriesId, targetId);
+          } else if (mediaId) {
             void insertMediaIntoSchedule(mediaId, targetId);
           } else if (blockId && targetId) {
             void reorderExistingBlock(blockId, targetId);
@@ -1107,13 +1735,17 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                         if (readOnly) return;
                         e.preventDefault();
                         e.stopPropagation();
+                        const seriesId =
+                          e.dataTransfer.getData('application/x-canalflow-series') || draggingSeriesId;
                         const mediaId =
                           e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
                         const blockId =
                           e.dataTransfer.getData('application/x-canalflow-block-id') ||
                           draggingBlockId;
                         clearDragState();
-                        if (mediaId) {
+                        if (seriesId) {
+                          void insertSeriesIntoSchedule(seriesId, blk.id);
+                        } else if (mediaId) {
                           void insertMediaIntoSchedule(mediaId, blk.id);
                         } else if (blockId) {
                           void reorderExistingBlock(blockId, blk.id);
@@ -1182,7 +1814,17 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                         {secondsToTimecode(totalSecWithAds)}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
+                          {!readOnly && blk.seriesId && (
+                            <button
+                              type="button"
+                              onClick={() => openSeriesPropagation(blk.seriesId!, blk.startTime)}
+                              title="Propagar serie en los próximos 7 / 14 / 30 días"
+                              className="px-2 py-1 bg-sky-900/50 hover:bg-sky-600 text-sky-300 hover:text-white rounded text-[11px] font-medium"
+                            >
+                              Diario
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onSendBlockOnAir(blk)}
@@ -1206,7 +1848,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                   );
                 })
               )}
-              {currentDay.blocks.length > 0 && (draggingMediaId || draggingBlockId) && (
+              {currentDay.blocks.length > 0 && (draggingMediaId || draggingSeriesId || draggingBlockId) && (
                 <tr
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -1217,10 +1859,13 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                   onDrop={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    const seriesId =
+                      e.dataTransfer.getData('application/x-canalflow-series') || draggingSeriesId;
                     const mediaId =
                       e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
                     clearDragState();
-                    if (mediaId) void insertMediaIntoSchedule(mediaId, null);
+                    if (seriesId) void insertSeriesIntoSchedule(seriesId, null);
+                    else if (mediaId) void insertMediaIntoSchedule(mediaId, null);
                   }}
                 >
                   <td

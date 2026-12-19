@@ -118,6 +118,8 @@ export interface AdBreakCue {
   offsetSec: number; // Offset inside the program where break triggers
   adPodId: string;
   maxSpots?: number; // 0/undefined = all spots in pod
+  resolvedSpotIds?: string[]; // Pre-selected spots honoring separation/caps
+  targetDurationSec?: number; // Optional target break duration for top-up padding
   triggered?: boolean;
 }
 
@@ -132,6 +134,7 @@ export interface ScheduleBlock {
   category: MediaCategory;
   sourceType: ScheduleBlockSourceType;
   isFixedTime: boolean;
+  timingMode?: 'hard' | 'soft'; // hard = exact clock cut, soft = finish active clip gracefully
   filePath: string;
   vmixInputName: string;
   mediaId?: string;
@@ -264,30 +267,14 @@ export interface AsRunLogEntry {
   notes: string;
 }
 
-export interface RssFeedSource {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-}
-
-export interface TickerGraphicsConfig {
-  // vMix Overlay channels (1 & 2 reserved by user for Logo and Live Titles by default)
-  tickerOverlayChannel: number;
-  tickerOverlayInputNumber: number;
-  tickerEnabled: boolean;
-  tickerKeepOnDuringAds: boolean;
-  tickerLabel: string;
-  tickerSeparator: string;
-  tickerSpeedSec: number; // Full loop duration in seconds (higher = slower)
-  tickerBgColor: string;
-  tickerAccentColor: string;
-  tickerTextColor: string;
-  tickerFontSizePx: number;
-  tickerRefreshMin: number;
-  tickerManualMessages: string[];
-  rssFeeds: RssFeedSource[];
-  // "Estás viendo" overlay
+export interface OverlayGraphicsConfig {
+  // Visual theme shared by "Estás viendo" and "A continuación"
+  bgColor: string;
+  accentColor: string;
+  textColor: string;
+  showStationBadge: boolean;
+  overlayKeyMode?: 'transparent' | 'green' | 'blue';
+  // "Estás viendo" overlay (Channels 1 & 2 reserved for Logo / Live Titles)
   nowPlayingOverlayChannel: number;
   nowPlayingOverlayInputNumber: number;
   nowPlayingLabel: string;
@@ -306,16 +293,6 @@ export interface TickerGraphicsConfig {
   upNextVmixTitleField: string;
   upNextVmixProgramField: string;
   upNextVmixTimeField: string;
-  // Optional combined lower-third badge positioning
-  showClockInTicker: boolean;
-  showStationBadge: boolean;
-  overlayKeyMode?: 'transparent' | 'green' | 'blue';
-  // Native vMix XAML/GT Title fields for Ticker RSS (zero Browser Input route)
-  tickerVmixBadgeField?: string;
-  tickerVmixTextField?: string;
-  tickerVmixClockField?: string;
-  tickerRotateSec?: number;
-  tickerMotionMode?: 'scroll' | 'step' | 'rotate';
 }
 
 export interface GraphicsLiveSnapshot {
@@ -330,8 +307,6 @@ export interface GraphicsLiveSnapshot {
   nextStartTime: string;
   nowVisible: boolean;
   nextVisible: boolean;
-  tickerVisible: boolean;
-  headlines: { title: string; source: string; link?: string }[];
   updatedAtMs: number;
 }
 

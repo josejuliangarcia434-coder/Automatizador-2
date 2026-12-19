@@ -853,7 +853,6 @@ export function generateWindowsStartupBat(appUrl: string): string {
  */
 export function generateVmixBridgeScript(): string {
   const overlaysJson = JSON.stringify({
-    ticker: buildStandaloneOverlayHtml('ticker'),
     now: buildStandaloneOverlayHtml('now'),
     next: buildStandaloneOverlayHtml('next'),
     all: buildStandaloneOverlayHtml('all'),
@@ -886,36 +885,6 @@ function safeFilename(name, fallback, allowedExt) {
   return base.toLowerCase().endsWith(allowedExt) ? base : fallback;
 }
 
-function escapeXmlStr(text) {
-  return String(text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function buildTickerRows() {
-  const cfg = liveGraphicsState.config || {};
-  const live = liveGraphicsState.snapshot || {};
-  const badge = String(cfg.tickerLabel || 'NOTICIAS CATÓLICAS');
-  const nowTitle = String(live.nowTitle || live.stationName || 'En emisión');
-  const nextTitle = String(live.nextTitle || '');
-  const nextTime = live.nextStartTime ? String(live.nextStartTime).slice(0, 5) : '';
-  const manual = Array.isArray(cfg.tickerManualMessages)
-    ? cfg.tickerManualMessages.map((s) => String(s || '').trim()).filter(Boolean)
-    : [];
-  const heads = Array.isArray(live.headlines)
-    ? live.headlines.filter((h) => h && String(h.title || '').trim())
-    : [];
-  const rows = [];
-  manual.forEach((m) => rows.push({ badge, source: 'Canal', text: m, nowTitle, nextTitle, nextTime }));
-  heads.forEach((h) => rows.push({ badge, source: String(h.source || 'Noticias'), text: String(h.title).trim(), nowTitle, nextTitle, nextTime }));
-  if (rows.length === 0) {
-    rows.push({ badge, source: 'CanalFlow', text: 'Señal en vivo · Noticias católicas', nowTitle, nextTitle, nextTime });
-  }
-  return rows;
-}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -1061,22 +1030,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // vMix Data Sources Manager feeds (JSON & XML)
-    if (pathname === '/api/rss/ticker.json') {
-      const rows = buildTickerRows();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(rows));
-      return;
-    }
-    if (pathname === '/api/rss/ticker.xml') {
-      const rows = buildTickerRows();
-      const xml = '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>CanalFlow Ticker</title>' +
-        rows.map((r) => '<item><title>' + escapeXmlStr(r.text) + '</title><source>' + escapeXmlStr(r.source) + '</source><badge>' + escapeXmlStr(r.badge) + '</badge><nowTitle>' + escapeXmlStr(r.nowTitle) + '</nowTitle><nextTitle>' + escapeXmlStr(r.nextTitle) + '</nextTitle><nextTime>' + escapeXmlStr(r.nextTime) + '</nextTime></item>').join('') +
-        '</channel></rss>';
-      res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(xml);
-      return;
-    }
 
     // Local RSS proxy (zero CORS issues for Catholic news feeds)
     if (pathname === '/api/rss') {
@@ -1110,10 +1063,9 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         ok: true,
-        service: 'CanalFlow vMix Bridge + Overlays + XAML/PNG + Data Sources',
+        service: 'CanalFlow vMix Bridge + Rótulos XAML/PNG/HTML',
         assetsDir: OVERLAY_ASSETS_DIR,
-        overlays: ['ticker', 'now', 'next', 'all'],
-        dataSources: ['/api/rss/ticker.json', '/api/rss/ticker.xml'],
+        overlays: ['now', 'next', 'all'],
       }));
       return;
     }
@@ -1139,8 +1091,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(BRIDGE_PORT, '127.0.0.1', () => {
   console.log(\`[CanalFlow Bridge] API vMix:    http://127.0.0.1:\${BRIDGE_PORT}/vmix\`);
-  console.log(\`[CanalFlow Bridge] Overlays TV: http://127.0.0.1:\${BRIDGE_PORT}/overlay/ticker\`);
-  console.log(\`                                http://127.0.0.1:\${BRIDGE_PORT}/overlay/now\`);
+  console.log(\`[CanalFlow Bridge] Rótulos TV:  http://127.0.0.1:\${BRIDGE_PORT}/overlay/now\`);
   console.log(\`                                http://127.0.0.1:\${BRIDGE_PORT}/overlay/next\`);
   console.log(\`                                http://127.0.0.1:\${BRIDGE_PORT}/overlay/all\`);
 });

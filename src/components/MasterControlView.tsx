@@ -66,13 +66,10 @@ interface MasterControlViewProps {
   onSelectDateKey: (dateKey: string) => void;
   onScrubPosition: (sec: number) => void;
   onOpenInstantDay?: () => void;
-  tickerVisible?: boolean;
   nowOverlayVisible?: boolean;
   nextOverlayVisible?: boolean;
-  tickerOverlayChannel?: number;
   nowOverlayChannel?: number;
   nextOverlayChannel?: number;
-  onToggleTickerOverlay?: () => void;
   onToggleNowOverlay?: () => void;
   onToggleNextOverlay?: () => void;
 }
@@ -113,13 +110,10 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   onSelectDateKey,
   onScrubPosition,
   onOpenInstantDay,
-  tickerVisible,
   nowOverlayVisible,
   nextOverlayVisible,
-  tickerOverlayChannel = 3,
   nowOverlayChannel = 4,
   nextOverlayChannel = 5,
-  onToggleTickerOverlay,
   onToggleNowOverlay,
   onToggleNextOverlay,
 }) => {
@@ -291,20 +285,6 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             <Layers className="w-3.5 h-3.5" />
             Logo C{vmixConfig.overlayChannel}: {playout.overlayActive ? 'ON' : 'OFF'}
           </button>
-
-          {onToggleTickerOverlay && (
-            <button
-              type="button"
-              onClick={onToggleTickerOverlay}
-              className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                tickerVisible
-                  ? 'bg-amber-950/50 border-amber-600/70 text-amber-200'
-                  : 'bg-[#111827] border-slate-700 text-slate-300 hover:text-white'
-              }`}
-            >
-              Ticker C{tickerOverlayChannel}: {tickerVisible ? 'ON' : 'OFF'}
-            </button>
-          )}
 
           {onToggleNowOverlay && (
             <button

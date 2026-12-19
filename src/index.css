@@ -46,21 +46,3 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #334155;
 }
-
-@keyframes cf-ticker-scroll {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  100% {
-    transform: translate3d(-50%, 0, 0);
-  }
-}
-
-.cf-ticker-track {
-  display: inline-flex;
-  align-items: center;
-  width: max-content;
-  animation: cf-ticker-scroll 65s linear infinite;
-  will-change: transform;
-}
-

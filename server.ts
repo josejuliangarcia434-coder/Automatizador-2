@@ -188,75 +188,12 @@ async function startServer() {
 
   app.get('/overlay/:mode', (req, res) => {
     const raw = String(req.params.mode || 'all').toLowerCase();
-    const mode =
-      raw === 'ticker' || raw === 'now' || raw === 'next' ? raw : 'all';
+    const mode = raw === 'now' || raw === 'next' ? raw : 'all';
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(buildStandaloneOverlayHtml(mode));
   });
 
-  const escapeXmlOut = (text: string) =>
-    String(text || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&apos;');
-
-  const buildTickerRows = () => {
-    const cfg = (liveGraphicsState.config || {}) as Record<string, unknown>;
-    const live = (liveGraphicsState.snapshot || {}) as Record<string, unknown>;
-    const badge = String(cfg.tickerLabel || 'NOTICIAS CATÓLICAS');
-    const nowTitle = String(live.nowTitle || live.stationName || 'En emisión');
-    const nextTitle = String(live.nextTitle || '');
-    const nextTime = live.nextStartTime ? String(live.nextStartTime).slice(0, 5) : '';
-    const manual = Array.isArray(cfg.tickerManualMessages)
-      ? cfg.tickerManualMessages.map((s) => String(s || '').trim()).filter(Boolean)
-      : [];
-    const heads = Array.isArray(live.headlines)
-      ? live.headlines.filter((h) => h && typeof h === 'object' && String((h as Record<string, unknown>).title || '').trim())
-      : [];
-    const rows: { badge: string; source: string; text: string; nowTitle: string; nextTitle: string; nextTime: string }[] = [];
-    manual.forEach((m) => rows.push({ badge, source: 'Canal', text: m, nowTitle, nextTitle, nextTime }));
-    heads.forEach((h) => {
-      const rec = h as Record<string, unknown>;
-      rows.push({
-        badge,
-        source: String(rec.source || 'Noticias'),
-        text: String(rec.title || '').trim(),
-        nowTitle,
-        nextTitle,
-        nextTime,
-      });
-    });
-    if (rows.length === 0) {
-      rows.push({ badge, source: 'CanalFlow', text: 'Señal en vivo · Noticias católicas', nowTitle, nextTitle, nextTime });
-    }
-    return rows;
-  };
-
-  app.get('/api/rss/ticker.json', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(buildTickerRows());
-  });
-
-  app.get('/api/rss/ticker.xml', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    const rows = buildTickerRows();
-    const xml =
-      '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>CanalFlow Ticker</title>' +
-      rows
-        .map(
-          (r) =>
-            `<item><title>${escapeXmlOut(r.text)}</title><source>${escapeXmlOut(r.source)}</source><badge>${escapeXmlOut(r.badge)}</badge><nowTitle>${escapeXmlOut(r.nowTitle)}</nowTitle><nextTitle>${escapeXmlOut(r.nextTitle)}</nextTitle><nextTime>${escapeXmlOut(r.nextTime)}</nextTime></item>`
-        )
-        .join('') +
-      '</channel></rss>';
-    res.send(xml);
-  });
 
   app.get('/api/rss', async (req, res) => {
     const rawUrl = String(req.query.url || '').trim();
