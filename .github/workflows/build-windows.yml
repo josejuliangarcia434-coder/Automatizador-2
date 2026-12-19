@@ -1,0 +1,51 @@
+name: Build CanalFlow vMix Windows
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install root dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web frontend
+        run: npm run build
+
+      - name: Copy web dist into desktop folder
+        shell: pwsh
+        run: |
+          if (Test-Path "desktop/dist") { Remove-Item -Recurse -Force "desktop/dist" }
+          Copy-Item -Recurse -Force "dist" "desktop/dist"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build Windows installer and portable exe
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run dist:win
+
+      - name: Upload Windows installers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CanalFlow-vMix-Windows
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+          if-no-files-found: error
+          retention-days: 30

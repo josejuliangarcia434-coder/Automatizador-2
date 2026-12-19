@@ -135,7 +135,7 @@ function buildDesktopOverlayHtml(mode) {
   #tickerBadge { padding: 0 22px; display: flex; align-items: center; background: #D97706; color: #fff; font-weight: 800; font-size: 15px; letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; flex-shrink: 0; }
   #tickerViewport { flex: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; position: relative; }
   #tickerTrack { display: inline-flex; align-items: center; white-space: nowrap; width: max-content; font-weight: 600; font-size: 24px; color: #F8FAFC; animation: cfScroll 65s linear infinite; will-change: transform; }
-  #tickerTrack span { padding-right: 72px; }
+  #tickerTrack span { padding-right: 72px; flex-shrink: 0; }
   #tickerClock { padding: 0 22px; display: flex; align-items: center; justify-content: center; font-family: Consolas, monospace; font-size: 22px; font-weight: 700; color: #F8FAFC; background: rgba(0,0,0,0.32); border-left: 1px solid rgba(255,255,255,0.16); flex-shrink: 0; }
   @keyframes cfScroll { 0% { transform: translate3d(0,0,0); } 100% { transform: translate3d(-50%,0,0); } }
 </style>
@@ -186,6 +186,7 @@ function buildDesktopOverlayHtml(mode) {
     elTrack.style.color=txt;elTrack.style.fontSize=fs+'px';
     if(full!==lastText){lastText=full;elT1.textContent=full;elT2.textContent=full;}
     if(sp!==lastSpeed){lastSpeed=sp;elTrack.style.animationDuration=sp+'s';}
+    elTrack.style.animationPlayState=tickerOn?'running':'paused';
     elNow.style.background=hexAlpha(bg,0.92);elNowBar.style.background=accent;elNowKicker.style.color=accent;
     elNowKicker.textContent=cfg.nowPlayingLabel||'ESTÁS VIENDO';elNowTitle.style.color=txt;elNowTitle.textContent=live.nowTitle||live.stationName||'En emisión';
     elNowSub.textContent=live.nowSubtitle||'';elNowSub.style.display=live.nowSubtitle?'block':'none';
