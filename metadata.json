@@ -1,0 +1,6 @@
+{
+  "name": "CanalFlow vMix",
+  "description": "Automatizador profesional de televisión compatible con vMix: horarios fijos, pausas publicitarias con retorno exacto, playlists por franja, series por capítulos y generador semanal/mensual.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

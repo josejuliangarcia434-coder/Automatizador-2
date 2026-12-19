@@ -1,0 +1,1097 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Download,
+  GripVertical,
+  Lock,
+  Plus,
+  Search,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import {
+  AdPod,
+  MediaItem,
+  Playlist,
+  ScheduleBlock,
+  ScheduleDay,
+  Series,
+} from '../types/broadcast';
+import {
+  addDaysToDateKey,
+  computeBlockEndTimeWithAds,
+  computeBlockTotalDurationWithAds,
+  formatDateSpanish,
+  formatDurationCompact,
+  generateId,
+  getDateKey,
+  listDateKeysInRange,
+  normalizeHHMMSS,
+  secondsToTimecode,
+  timecodeToSeconds,
+} from '../utils/timecode';
+import { getItemCategoryLabel } from '../utils/mediaCategories';
+import { exportScheduleToM3U, exportScheduleToVmixCsv } from '../utils/vmixApi';
+
+interface ScheduleGridViewProps {
+  scheduleDays: ScheduleDay[];
+  mediaItems: MediaItem[];
+  mediaCategories: string[];
+  seriesList: Series[];
+  playlists: Playlist[];
+  adPods: AdPod[];
+  ownerId: string;
+  initialDateKey?: string;
+  activePlayoutDateKey?: string;
+  isPlayoutRunning?: boolean;
+  onSaveDay: (day: ScheduleDay) => Promise<void>;
+  onClearScheduleRange: (
+    startDateKey: string,
+    endDateKey: string,
+    stopActivePlayout: boolean
+  ) => Promise<string[]>;
+  onSendBlockOnAir: (block: ScheduleBlock) => void;
+  onOpenInstantDay?: () => void;
+  onOpenCalendarPlanner?: (dateKey: string) => void;
+}
+
+export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
+  scheduleDays,
+  mediaItems,
+  mediaCategories,
+  seriesList,
+  playlists,
+  adPods,
+  ownerId,
+  initialDateKey,
+  activePlayoutDateKey,
+  isPlayoutRunning,
+  onSaveDay,
+  onClearScheduleRange,
+  onSendBlockOnAir,
+  onOpenInstantDay,
+  onOpenCalendarPlanner,
+}) => {
+  const todayKey = getDateKey(new Date());
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(
+    initialDateKey || scheduleDays[0]?.dateKey || todayKey
+  );
+
+  // Clear schedule confirmation panel state
+  const [clearPanelOpen, setClearPanelOpen] = useState(false);
+  const [clearMode, setClearMode] = useState<'single' | 'range'>('single');
+  const [clearStartDate, setClearStartDate] = useState<string>(selectedDateKey);
+  const [clearEndDate, setClearEndDate] = useState<string>(addDaysToDateKey(selectedDateKey, 6));
+  const [clearStopLive, setClearStopLive] = useState(true);
+  const [clearBusy, setClearBusy] = useState(false);
+  const [clearNotice, setClearNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialDateKey) {
+      setSelectedDateKey(initialDateKey);
+    }
+  }, [initialDateKey]);
+
+  const [newStartTime, setNewStartTime] = useState('12:00:00');
+  const [newSourceKind, setNewSourceKind] = useState<'media' | 'series' | 'playlist'>('media');
+  const [newMediaCatFilter, setNewMediaCatFilter] = useState<string>('all');
+  const [newRefId, setNewRefId] = useState(mediaItems[0]?.id || '');
+  const [newIsFixed, setNewIsFixed] = useState(true);
+  const [newAdPodId, setNewAdPodId] = useState(adPods[0]?.id || '');
+  const [newAdOffsetMin, setNewAdOffsetMin] = useState(15);
+
+  // Drag-and-drop catalog & row reorder state
+  const [catalogOpen, setCatalogOpen] = useState(true);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogCatFilter, setCatalogCatFilter] = useState<string>('all');
+  const [draggingMediaId, setDraggingMediaId] = useState<string | null>(null);
+  const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
+  const [dropTargetBlockId, setDropTargetBlockId] = useState<string | null>(null);
+  const [isTableDropOver, setIsTableDropOver] = useState(false);
+
+  const mediaMap = useMemo(() => new Map(mediaItems.map((m) => [m.id, m])), [mediaItems]);
+  const adPodMap = useMemo(() => new Map(adPods.map((p) => [p.id, p])), [adPods]);
+
+  const filteredLooseMedia = useMemo(() => {
+    if (newMediaCatFilter === 'all') return mediaItems;
+    return mediaItems.filter((m) => getItemCategoryLabel(m) === newMediaCatFilter);
+  }, [mediaItems, newMediaCatFilter]);
+
+  const filteredCatalogMedia = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    return mediaItems.filter((m) => {
+      if (catalogCatFilter !== 'all' && getItemCategoryLabel(m) !== catalogCatFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        getItemCategoryLabel(m).toLowerCase().includes(q)
+      );
+    });
+  }, [catalogCatFilter, catalogSearch, mediaItems]);
+
+  const currentDay: ScheduleDay = useMemo(() => {
+    const found = scheduleDays.find((d) => d.dateKey === selectedDateKey);
+    if (found) return found;
+    return {
+      id: selectedDateKey,
+      ownerId,
+      dateKey: selectedDateKey,
+      blocks: [],
+      totalDurationSec: 0,
+    };
+  }, [ownerId, scheduleDays, selectedDateKey]);
+
+  const currentDayTotalWithAds = useMemo(() => {
+    return currentDay.blocks.reduce(
+      (acc, blk) => acc + computeBlockTotalDurationWithAds(blk, adPodMap, mediaMap),
+      0
+    );
+  }, [adPodMap, currentDay.blocks, mediaMap]);
+
+  const lastBlockEndWithAds = useMemo(() => {
+    if (currentDay.blocks.length === 0) return null;
+    const last = currentDay.blocks[currentDay.blocks.length - 1];
+    return computeBlockEndTimeWithAds(last, adPodMap, mediaMap);
+  }, [adPodMap, currentDay.blocks, mediaMap]);
+
+  const clearPreviewStats = useMemo(() => {
+    const start = clearMode === 'single' ? selectedDateKey : clearStartDate;
+    const end = clearMode === 'single' ? selectedDateKey : clearEndDate;
+    const keys = listDateKeysInRange(start, end, 90);
+    const keySet = new Set(keys);
+    const matchingDays = scheduleDays.filter((d) => keySet.has(d.dateKey));
+    const blockCount = matchingDays.reduce((acc, d) => acc + d.blocks.length, 0);
+    const hitsActiveLiveDay = Boolean(activePlayoutDateKey && keySet.has(activePlayoutDateKey));
+    return { keys, daysWithBlocks: matchingDays.length, blockCount, hitsActiveLiveDay };
+  }, [activePlayoutDateKey, clearEndDate, clearMode, clearStartDate, scheduleDays, selectedDateKey]);
+
+  const openClearPanel = () => {
+    setClearMode('single');
+    setClearStartDate(selectedDateKey);
+    setClearEndDate(addDaysToDateKey(selectedDateKey, 6));
+    setClearStopLive(true);
+    setClearNotice(null);
+    setClearPanelOpen((v) => !v);
+  };
+
+  const handleConfirmClear = async () => {
+    setClearBusy(true);
+    try {
+      const start = clearMode === 'single' ? selectedDateKey : clearStartDate;
+      const end = clearMode === 'single' ? selectedDateKey : clearEndDate;
+      const removedKeys = await onClearScheduleRange(start, end, clearStopLive);
+      setClearPanelOpen(false);
+      setClearNotice(
+        removedKeys.length === 1
+          ? `Parrilla del ${removedKeys[0]} eliminada.`
+          : `Se limpiaron ${removedKeys.length} días consecutivos (${clearPreviewStats.blockCount} bloques).`
+      );
+    } finally {
+      setClearBusy(false);
+    }
+  };
+
+  const handleSourceKindChange = (kind: 'media' | 'series' | 'playlist') => {
+    setNewSourceKind(kind);
+    if (kind === 'media') setNewRefId(filteredLooseMedia[0]?.id || '');
+    if (kind === 'series') setNewRefId(seriesList[0]?.id || '');
+    if (kind === 'playlist') setNewRefId(playlists[0]?.id || '');
+  };
+
+  const handleLooseCatFilterChange = (cat: string) => {
+    setNewMediaCatFilter(cat);
+    const list =
+      cat === 'all' ? mediaItems : mediaItems.filter((m) => getItemCategoryLabel(m) === cat);
+    setNewRefId(list[0]?.id || '');
+  };
+
+  const handleAddBlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const startNorm = normalizeHHMMSS(newStartTime);
+    const adBreaks =
+      newAdPodId && newAdOffsetMin > 0
+        ? [
+            {
+              id: generateId('cue'),
+              offsetSec: newAdOffsetMin * 60,
+              adPodId: newAdPodId,
+              triggered: false,
+            },
+          ]
+        : [];
+
+    let newBlocks: ScheduleBlock[] = [];
+
+    if (newSourceKind === 'media') {
+      const media = mediaItems.find((m) => m.id === newRefId);
+      if (!media) return;
+      newBlocks.push({
+        id: generateId('blk'),
+        startTime: startNorm,
+        durationSec: media.durationSec,
+        title: media.title,
+        subtitle: newIsFixed ? 'Emisión en horario fijo' : 'Programa agregado',
+        category: media.category,
+        sourceType: 'media',
+        isFixedTime: newIsFixed,
+        filePath: media.filePath,
+        vmixInputName: media.vmixInputName,
+        mediaId: media.id,
+        allowAdInterrupt: media.allowAdInterrupt,
+        adBreaks: media.allowAdInterrupt ? adBreaks : [],
+      });
+    } else if (newSourceKind === 'series') {
+      const ser = seriesList.find((s) => s.id === newRefId);
+      if (!ser || ser.episodes.length === 0) return;
+      const epIdx = ser.nextEpisodeIndex % ser.episodes.length;
+      const ep = ser.episodes[epIdx];
+      newBlocks.push({
+        id: generateId('blk'),
+        startTime: startNorm,
+        durationSec: ep.durationSec,
+        title: ser.title,
+        subtitle: `T${ep.season}·E${String(ep.episodeNumber).padStart(2, '0')} — ${ep.title}`,
+        category: 'program',
+        sourceType: 'series_episode',
+        isFixedTime: newIsFixed,
+        filePath: ep.filePath,
+        vmixInputName: ep.vmixInputName,
+        seriesId: ser.id,
+        episodeIndex: epIdx,
+        allowAdInterrupt: true,
+        adBreaks,
+      });
+    } else if (newSourceKind === 'playlist') {
+      const pl = playlists.find((p) => p.id === newRefId);
+      if (!pl || pl.mediaIds.length === 0) return;
+      let cursor = timecodeToSeconds(startNorm);
+      pl.mediaIds.forEach((mId, idx) => {
+        const m = mediaItems.find((item) => item.id === mId);
+        if (!m) return;
+        newBlocks.push({
+          id: generateId('blk'),
+          startTime: secondsToTimecode(cursor),
+          durationSec: m.durationSec,
+          title: m.title,
+          subtitle: `Playlist: ${pl.name}`,
+          category: m.category,
+          sourceType: 'playlist_item',
+          isFixedTime: idx === 0 ? newIsFixed : false,
+          filePath: m.filePath,
+          vmixInputName: m.vmixInputName,
+          mediaId: m.id,
+          playlistId: pl.id,
+          allowAdInterrupt: m.allowAdInterrupt,
+          adBreaks: [],
+        });
+        cursor += m.durationSec;
+      });
+    }
+
+    const updatedBlocks = [...currentDay.blocks, ...newBlocks].sort(
+      (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
+    );
+    await onSaveDay({
+      ...currentDay,
+      blocks: updatedBlocks,
+      totalDurationSec: updatedBlocks.reduce((acc, b) => acc + b.durationSec, 0),
+    });
+  };
+
+  const handleToggleFixed = async (blockId: string) => {
+    const updated = currentDay.blocks.map((b) =>
+      b.id === blockId ? { ...b, isFixedTime: !b.isFixedTime } : b
+    );
+    await onSaveDay({ ...currentDay, blocks: updated });
+  };
+
+  const handleDeleteBlock = async (blockId: string) => {
+    const updated = currentDay.blocks.filter((b) => b.id !== blockId);
+    await onSaveDay({
+      ...currentDay,
+      blocks: updated,
+      totalDurationSec: updated.reduce((acc, b) => acc + b.durationSec, 0),
+    });
+  };
+
+  const recalculateSequentialBlocks = (blocks: ScheduleBlock[]): ScheduleBlock[] => {
+    let cursorSec =
+      blocks.length > 0 ? timecodeToSeconds(blocks[0].startTime) : timecodeToSeconds('05:45:00');
+    return blocks.map((blk, idx) => {
+      if (idx > 0 && blk.isFixedTime) {
+        cursorSec = timecodeToSeconds(blk.startTime);
+      }
+      const nextStart =
+        idx === 0 || blk.isFixedTime ? normalizeHHMMSS(blk.startTime) : secondsToTimecode(cursorSec);
+      const nextBlk: ScheduleBlock = { ...blk, startTime: nextStart };
+      const totalDur = computeBlockTotalDurationWithAds(nextBlk, adPodMap, mediaMap);
+      cursorSec = timecodeToSeconds(nextStart) + totalDur;
+      return nextBlk;
+    });
+  };
+
+  const insertMediaIntoSchedule = async (mediaId: string, beforeBlockId?: string | null) => {
+    const media = mediaItems.find((m) => m.id === mediaId);
+    if (!media) return;
+
+    const baseBlocks = [...currentDay.blocks];
+    let startTimeStr = lastBlockEndWithAds || normalizeHHMMSS(newStartTime || '05:45:00');
+    if (beforeBlockId) {
+      const targetIdx = baseBlocks.findIndex((b) => b.id === beforeBlockId);
+      if (targetIdx === 0) {
+        startTimeStr = baseBlocks[0].startTime;
+      } else if (targetIdx > 0) {
+        startTimeStr = computeBlockEndTimeWithAds(baseBlocks[targetIdx - 1], adPodMap, mediaMap);
+      }
+    }
+
+    const newBlk: ScheduleBlock = {
+      id: generateId('blk'),
+      startTime: startTimeStr,
+      durationSec: media.durationSec,
+      title: media.title,
+      subtitle: 'Agregado desde catálogo',
+      category: media.category,
+      sourceType: 'media',
+      isFixedTime: false,
+      filePath: media.filePath,
+      vmixInputName: media.vmixInputName,
+      mediaId: media.id,
+      allowAdInterrupt: media.allowAdInterrupt,
+      adBreaks: [],
+    };
+
+    if (beforeBlockId) {
+      const targetIdx = baseBlocks.findIndex((b) => b.id === beforeBlockId);
+      if (targetIdx >= 0) {
+        baseBlocks.splice(targetIdx, 0, newBlk);
+      } else {
+        baseBlocks.push(newBlk);
+      }
+    } else {
+      baseBlocks.push(newBlk);
+    }
+
+    const updatedBlocks = beforeBlockId
+      ? recalculateSequentialBlocks(baseBlocks)
+      : baseBlocks;
+
+    await onSaveDay({
+      ...currentDay,
+      blocks: updatedBlocks,
+      totalDurationSec: updatedBlocks.reduce((acc, b) => acc + b.durationSec, 0),
+    });
+  };
+
+  const reorderExistingBlock = async (sourceBlockId: string, targetBlockId: string) => {
+    if (sourceBlockId === targetBlockId) return;
+    const list = [...currentDay.blocks];
+    const fromIdx = list.findIndex((b) => b.id === sourceBlockId);
+    const toIdx = list.findIndex((b) => b.id === targetBlockId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const firstStart = list[0].startTime;
+    const [moved] = list.splice(fromIdx, 1);
+    const movedUnfixed: ScheduleBlock = { ...moved, isFixedTime: false };
+    list.splice(toIdx, 0, movedUnfixed);
+    if (!list[0].isFixedTime) {
+      list[0] = { ...list[0], startTime: firstStart };
+    }
+
+    const updatedBlocks = recalculateSequentialBlocks(list);
+    await onSaveDay({
+      ...currentDay,
+      blocks: updatedBlocks,
+      totalDurationSec: updatedBlocks.reduce((acc, b) => acc + b.durationSec, 0),
+    });
+  };
+
+  const clearDragState = () => {
+    setDraggingMediaId(null);
+    setDraggingBlockId(null);
+    setDropTargetBlockId(null);
+    setIsTableDropOver(false);
+  };
+
+  const downloadText = (filename: string, content: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+        <div>
+          <h1 className="font-display text-xl font-semibold text-white">
+            Parrilla Diaria y Horarios Fijos
+          </h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            {formatDateSpanish(selectedDateKey)} · {currentDay.blocks.length} bloques ·{' '}
+            {formatDurationCompact(currentDayTotalWithAds)} total con publicidad
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenInstantDay && (
+            <button
+              type="button"
+              onClick={onOpenInstantDay}
+              className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              En Hora Actual: Generar Hoy
+            </button>
+          )}
+          {onOpenCalendarPlanner && (
+            <button
+              type="button"
+              onClick={() => onOpenCalendarPlanner(selectedDateKey)}
+              className="px-3.5 py-2 bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              Calendario · Día por Horas
+            </button>
+          )}
+          <input
+            type="date"
+            value={selectedDateKey}
+            onChange={(e) => setSelectedDateKey(e.target.value || todayKey)}
+            aria-label="Fecha de parrilla"
+            className="bg-[#111827] border border-slate-700 text-slate-100 text-xs rounded-lg px-3 py-2 font-mono"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              downloadText(
+                `canalflow_${currentDay.dateKey}.m3u`,
+                exportScheduleToM3U(currentDay),
+                'audio/x-mpegurl;charset=utf-8'
+              )
+            }
+            className="px-3.5 py-2 bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium rounded-lg flex items-center gap-2 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5 text-amber-400" />
+            Exportar M3U (vMix List)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadText(
+                `canalflow_${currentDay.dateKey}.csv`,
+                exportScheduleToVmixCsv(currentDay),
+                'text/csv;charset=utf-8'
+              )
+            }
+            className="px-3.5 py-2 bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium rounded-lg flex items-center gap-2 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            Exportar CSV
+          </button>
+          <button
+            type="button"
+            onClick={openClearPanel}
+            className="px-3.5 py-2 bg-[#111827] hover:bg-red-950/50 border border-red-800/70 text-red-300 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Limpiar Parrilla
+          </button>
+        </div>
+      </div>
+
+      {clearNotice && (
+        <div className="bg-emerald-950/30 border border-emerald-700/60 rounded-lg px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between gap-3">
+          <span>{clearNotice}</span>
+          <button
+            type="button"
+            onClick={() => setClearNotice(null)}
+            className="text-emerald-300 hover:text-white underline"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {clearPanelOpen && (
+        <div className="bg-[#111827] border border-red-800/70 rounded-xl p-4 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-white">
+                Eliminar Parrilla de Programación
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Vacía un día completo o varios días seguidos para volver a programar desde cero.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setClearMode('single')}
+                className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${
+                  clearMode === 'single'
+                    ? 'bg-red-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Solo este día
+              </button>
+              <button
+                type="button"
+                onClick={() => setClearMode('range')}
+                className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap ${
+                  clearMode === 'range'
+                    ? 'bg-red-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Varios días seguidos
+              </button>
+            </div>
+          </div>
+
+          {clearMode === 'range' && (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400 block">Desde</label>
+                <input
+                  type="date"
+                  value={clearStartDate}
+                  onChange={(e) => setClearStartDate(e.target.value || selectedDateKey)}
+                  className="bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400 block">Hasta</label>
+                <input
+                  type="date"
+                  value={clearEndDate}
+                  onChange={(e) => setClearEndDate(e.target.value || clearStartDate)}
+                  className="bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearStartDate(selectedDateKey);
+                    setClearEndDate(addDaysToDateKey(selectedDateKey, 2));
+                  }}
+                  className="px-2.5 py-1.5 bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 rounded-md text-slate-300 whitespace-nowrap"
+                >
+                  3 días
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearStartDate(selectedDateKey);
+                    setClearEndDate(addDaysToDateKey(selectedDateKey, 6));
+                  }}
+                  className="px-2.5 py-1.5 bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 rounded-md text-slate-300 whitespace-nowrap"
+                >
+                  7 días
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+            <div className="space-y-1.5">
+              <div className="text-slate-200 font-mono tabular-nums">
+                Alcance: {clearPreviewStats.keys.length} día(s) · {clearPreviewStats.blockCount} bloque(s) programado(s) se eliminarán
+              </div>
+              {clearPreviewStats.hitsActiveLiveDay && (
+                <label className="inline-flex items-center gap-2 text-amber-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clearStopLive}
+                    onChange={(e) => setClearStopLive(e.target.checked)}
+                    className="accent-red-500"
+                  />
+                  {isPlayoutRunning
+                    ? 'Detener también la emisión actual que está al aire'
+                    : 'Limpiar el bloque seleccionado en Control Maestro'}
+                </label>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setClearPanelOpen(false)}
+                className="px-3.5 py-2 text-slate-300 hover:text-white font-medium whitespace-nowrap"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={clearBusy}
+                onClick={() => void handleConfirmClear()}
+                className="px-4 py-2 bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold rounded-lg whitespace-nowrap"
+              >
+                {clearBusy ? 'Eliminando...' : 'Confirmar y Eliminar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Block Form */}
+      <form
+        onSubmit={handleAddBlock}
+        className="bg-[#111827] border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+      >
+        <div className="md:col-span-2 space-y-1">
+          <div className="flex items-center justify-between gap-1">
+            <label className="text-[11px] text-slate-400 block">Hora Inicio</label>
+            {lastBlockEndWithAds && (
+              <button
+                type="button"
+                onClick={() => setNewStartTime(lastBlockEndWithAds)}
+                className="text-[10px] font-mono text-amber-400 hover:text-amber-300 whitespace-nowrap"
+              >
+                Fin: {lastBlockEndWithAds.slice(0, 5)}
+              </button>
+            )}
+          </div>
+          <input
+            type="text"
+            value={newStartTime}
+            onChange={(e) => setNewStartTime(e.target.value)}
+            placeholder="14:00:00"
+            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
+          />
+        </div>
+
+        <div className="md:col-span-2 space-y-1">
+          <label className="text-[11px] text-slate-400 block">Tipo de Contenido</label>
+          <select
+            value={newSourceKind}
+            onChange={(e) =>
+              handleSourceKindChange(e.target.value as 'media' | 'series' | 'playlist')
+            }
+            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+          >
+            <option value="media">Programa / Película</option>
+            <option value="series">Serie (Próx. Capítulo)</option>
+            <option value="playlist">Playlist Completa</option>
+          </select>
+        </div>
+
+        <div className="md:col-span-3 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[11px] text-slate-400 block">Elemento</label>
+            {newSourceKind === 'media' && (
+              <select
+                value={newMediaCatFilter}
+                onChange={(e) => handleLooseCatFilterChange(e.target.value)}
+                aria-label="Filtrar por categoría"
+                className="bg-[#0B0F17] border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300"
+              >
+                <option value="all">Todas las categorías</option>
+                {mediaCategories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          <select
+            value={newRefId}
+            onChange={(e) => setNewRefId(e.target.value)}
+            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+          >
+            {newSourceKind === 'media' &&
+              filteredLooseMedia.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.title} ({formatDurationCompact(m.durationSec)})
+                </option>
+              ))}
+            {newSourceKind === 'series' &&
+              seriesList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title} (Sig: E{(s.nextEpisodeIndex % Math.max(1, s.episodes.length)) + 1})
+                </option>
+              ))}
+            {newSourceKind === 'playlist' &&
+              playlists.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.mediaIds.length} items)
+                </option>
+              ))}
+          </select>
+        </div>
+
+        <div className="md:col-span-2 space-y-1">
+          <label className="text-[11px] text-slate-400 block">Tanda Publicitaria</label>
+          <select
+            value={newAdPodId}
+            onChange={(e) => setNewAdPodId(e.target.value)}
+            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+          >
+            <option value="">Sin cortes</option>
+            {adPods.map((pod) => (
+              <option key={pod.id} value={pod.id}>
+                {pod.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="md:col-span-1 space-y-1">
+          <label className="text-[11px] text-slate-400 block">Corte (min)</label>
+          <input
+            type="number"
+            min={0}
+            max={120}
+            value={newAdOffsetMin}
+            onChange={(e) => setNewAdOffsetMin(Number(e.target.value) || 0)}
+            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-white"
+          />
+        </div>
+
+        <div className="md:col-span-2 flex items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={newIsFixed}
+              onChange={(e) => setNewIsFixed(e.target.checked)}
+              className="accent-amber-500 rounded"
+            />
+            Horario Fijo
+          </label>
+          <button
+            type="submit"
+            className="px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Agregar
+          </button>
+        </div>
+      </form>
+
+      {/* Collapsible Drag-and-Drop Catalog Strip */}
+      <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setCatalogOpen((v) => !v)}
+            className="flex items-center gap-2 text-xs font-semibold text-white hover:text-amber-300 transition-colors"
+          >
+            {catalogOpen ? (
+              <ChevronUp className="w-4 h-4 text-amber-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-amber-400" />
+            )}
+            <span>Arrastrar videos a la parrilla diaria</span>
+            <span className="font-mono text-[10px] text-slate-400 font-normal">
+              ({filteredCatalogMedia.length} disponibles)
+            </span>
+          </button>
+
+          {catalogOpen && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="Buscar video..."
+                  className="bg-[#0B0F17] border border-slate-700 rounded-lg pl-8 pr-2.5 py-1 text-[11px] text-white w-44"
+                />
+              </div>
+              <select
+                value={catalogCatFilter}
+                onChange={(e) => setCatalogCatFilter(e.target.value)}
+                aria-label="Filtrar catálogo por categoría"
+                className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+              >
+                <option value="all">Todas</option>
+                {mediaCategories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {catalogOpen && (
+          <div className="p-3">
+            {filteredCatalogMedia.length === 0 ? (
+              <div className="text-[11px] text-slate-500 text-center py-3">
+                No hay videos que coincidan con el filtro actual.
+              </div>
+            ) : (
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {filteredCatalogMedia.slice(0, 40).map((m) => (
+                  <div
+                    key={m.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggingMediaId(m.id);
+                      setDraggingBlockId(null);
+                      e.dataTransfer.setData('application/x-canalflow-media', m.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onDragEnd={clearDragState}
+                    className={`shrink-0 w-52 bg-[#0B0F17] border rounded-lg px-2.5 py-2 flex items-center gap-2 cursor-grab active:cursor-grabbing transition-colors select-none ${
+                      draggingMediaId === m.id
+                        ? 'border-amber-500 bg-amber-950/20 opacity-75'
+                        : 'border-slate-800 hover:border-amber-500/60'
+                    }`}
+                  >
+                    <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-medium text-white truncate">{m.title}</div>
+                      <div className="text-[10px] text-slate-400 font-mono truncate">
+                        {formatDurationCompact(m.durationSec)} · {getItemCategoryLabel(m)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void insertMediaIntoSchedule(m.id, null)}
+                      title={`Agregar "${m.title}" al final`}
+                      className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Rundown Table (Drop Zone) */}
+      <div
+        className={`bg-[#111827] border rounded-xl overflow-hidden transition-colors ${
+          isTableDropOver ? 'border-amber-500 ring-1 ring-amber-500/40' : 'border-slate-800'
+        }`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = draggingBlockId ? 'move' : 'copy';
+          if (!isTableDropOver) setIsTableDropOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsTableDropOver(false);
+            setDropTargetBlockId(null);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const mediaId =
+            e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
+          const blockId =
+            e.dataTransfer.getData('application/x-canalflow-block-id') || draggingBlockId;
+          const targetId = dropTargetBlockId;
+          clearDragState();
+          if (mediaId) {
+            void insertMediaIntoSchedule(mediaId, targetId);
+          } else if (blockId && targetId) {
+            void reorderExistingBlock(blockId, targetId);
+          }
+        }}
+      >
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-800 text-[11px] font-medium text-slate-400">
+                <th className="py-3 pl-3 pr-1 w-7" aria-label="Mover" />
+                <th className="py-3 px-4">Inicio → Fin (con pub.)</th>
+                <th className="py-3 px-4">Modo</th>
+                <th className="py-3 px-4">Título / Episodio</th>
+                <th className="py-3 px-4">Ruta Archivo vMix</th>
+                <th className="py-3 px-4">Cortes en Medio</th>
+                <th className="py-3 px-4 text-right">Duración Total</th>
+                <th className="py-3 px-4 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 text-xs">
+              {currentDay.blocks.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-slate-500 space-y-3">
+                    <div
+                      className={`mx-6 py-6 rounded-lg border-2 border-dashed transition-colors ${
+                        isTableDropOver
+                          ? 'border-amber-400 bg-amber-950/20 text-amber-200'
+                          : 'border-slate-700/80'
+                      }`}
+                    >
+                      Arrastra un video desde arriba aquí para empezar a llenar este día, o usa el formulario.
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {onOpenInstantDay && (
+                        <button
+                          type="button"
+                          onClick={onOpenInstantDay}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg"
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                          Programar Ahora
+                        </button>
+                      )}
+                      {onOpenCalendarPlanner && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCalendarPlanner(selectedDateKey)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg"
+                        >
+                          <CalendarDays className="w-3.5 h-3.5" />
+                          Calendario por Horas
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                currentDay.blocks.map((blk) => {
+                  const totalSecWithAds = computeBlockTotalDurationWithAds(blk, adPodMap, mediaMap);
+                  const endTimeWithAds = computeBlockEndTimeWithAds(blk, adPodMap, mediaMap);
+                  const isDropRow = dropTargetBlockId === blk.id;
+                  return (
+                    <tr
+                      key={blk.id}
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggingBlockId(blk.id);
+                        setDraggingMediaId(null);
+                        e.dataTransfer.setData('application/x-canalflow-block-id', blk.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsTableDropOver(true);
+                        if (dropTargetBlockId !== blk.id) setDropTargetBlockId(blk.id);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const mediaId =
+                          e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
+                        const blockId =
+                          e.dataTransfer.getData('application/x-canalflow-block-id') ||
+                          draggingBlockId;
+                        clearDragState();
+                        if (mediaId) {
+                          void insertMediaIntoSchedule(mediaId, blk.id);
+                        } else if (blockId) {
+                          void reorderExistingBlock(blockId, blk.id);
+                        }
+                      }}
+                      onDragEnd={clearDragState}
+                      className={`hover:bg-slate-800/30 transition-colors ${
+                        isDropRow ? 'border-t-2 border-t-amber-400 bg-amber-950/15' : ''
+                      } ${draggingBlockId === blk.id ? 'opacity-50' : ''}`}
+                    >
+                      <td className="py-3 pl-3 pr-1 text-slate-500 cursor-grab active:cursor-grabbing">
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-100 tabular-nums whitespace-nowrap">
+                        {blk.startTime} <span className="text-slate-500">→</span> {endTimeWithAds}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleFixed(blk.id)}
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
+                            blk.isFixedTime ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {blk.isFixedTime ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              Horario Fijo
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="w-3.5 h-3.5" />
+                              Secuencial
+                            </>
+                          )}
+                        </button>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-white">{blk.title}</div>
+                        <div className="text-[11px] text-slate-400">{blk.subtitle}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-slate-400 max-w-[220px] truncate">
+                        {blk.filePath}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-slate-300">
+                        {blk.adBreaks.length > 0
+                          ? blk.adBreaks.map((c) => secondsToTimecode(c.offsetSec)).join(' · ')
+                          : 'Sin cortes'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                        {secondsToTimecode(totalSecWithAds)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSendBlockOnAir(blk)}
+                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[11px] font-medium"
+                          >
+                            Emitir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteBlock(blk.id)}
+                            aria-label={`Eliminar ${blk.title}`}
+                            className="p-1.5 text-slate-500 hover:text-red-400 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+              {currentDay.blocks.length > 0 && (draggingMediaId || draggingBlockId) && (
+                <tr
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropTargetBlockId(null);
+                    setIsTableDropOver(true);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const mediaId =
+                      e.dataTransfer.getData('application/x-canalflow-media') || draggingMediaId;
+                    clearDragState();
+                    if (mediaId) void insertMediaIntoSchedule(mediaId, null);
+                  }}
+                >
+                  <td
+                    colSpan={8}
+                    className="py-3 px-4 text-center text-[11px] text-amber-300 border-t border-dashed border-amber-500/60 bg-amber-950/15"
+                  >
+                    Soltar aquí para agregar al final (desde {lastBlockEndWithAds || '05:45:00'})
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

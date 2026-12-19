@@ -1,0 +1,13 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('canalflowDesktop', {
+  isDesktop: true,
+  pickVideoFiles: () => ipcRenderer.invoke('canalflow:pick-video-files'),
+  pickVideoFolder: () => ipcRenderer.invoke('canalflow:pick-video-folder'),
+  pickFolderPath: () => ipcRenderer.invoke('canalflow:pick-folder-path'),
+  inspectDailyTargets: (targets) => ipcRenderer.invoke('canalflow:inspect-daily-targets', targets),
+  checkMediaExists: (paths) => ipcRenderer.invoke('canalflow:check-media-exists', paths),
+  getAutoLaunch: () => ipcRenderer.invoke('canalflow:get-auto-launch'),
+  setAutoLaunch: (enabled) => ipcRenderer.invoke('canalflow:set-auto-launch', Boolean(enabled)),
+  setOnAirPowerGuard: (active) => ipcRenderer.send('canalflow:set-power-guard', Boolean(active)),
+});

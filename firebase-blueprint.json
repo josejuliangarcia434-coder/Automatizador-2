@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "UserStationProfile": {
+      "title": "UserStationProfile",
+      "description": "Broadcast station workspace configuration for the authenticated operator.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "stationName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mediaCategories": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "stationName", "createdAt", "updatedAt"]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "A broadcast media asset (program, movie, commercial spot, or channel bumper).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["program", "movie", "ad", "bumper"] },
+        "categoryLabel": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "filePath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "durationSec": { "type": "integer" },
+        "vmixInputName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "allowAdInterrupt": { "type": "boolean" },
+        "isDailyReplaceable": { "type": "boolean" },
+        "dailyWatchFolder": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "filePath", "durationSec", "vmixInputName", "allowAdInterrupt", "createdAt", "updatedAt"]
+    },
+    "Series": {
+      "title": "Series",
+      "description": "Episodic TV series with ordered episodes and auto-advancing chapter cursor.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "synopsis": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "airDays": { "type": "array" },
+        "nextEpisodeIndex": { "type": "integer" },
+        "episodes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "synopsis", "airDays", "nextEpisodeIndex", "episodes", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Time-slotted broadcast playlist for music blocks, fillers, or continuous playback.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "mode": { "type": "string", "enum": ["sequential", "shuffle"] },
+        "mediaIds": { "type": "array" },
+        "targetSlotStart": { "type": "string", "minLength": 5, "maxLength": 8 },
+        "targetSlotEnd": { "type": "string", "minLength": 5, "maxLength": 8 },
+        "cutMode": { "type": "string", "enum": ["hard_cut", "finish_current"] },
+        "isFillerOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "mode", "mediaIds", "targetSlotStart", "targetSlotEnd", "cutMode", "createdAt", "updatedAt"]
+    },
+    "AdPod": {
+      "title": "AdPod",
+      "description": "Commercial break pod with intro/outro bumpers, spot list, and resume overlap.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "introMediaId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "outroMediaId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "spotIds": { "type": "array" },
+        "prerollOverlapSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "introMediaId", "outroMediaId", "spotIds", "prerollOverlapSec", "createdAt", "updatedAt"]
+    },
+    "DayTemplate": {
+      "title": "DayTemplate",
+      "description": "Weekly or monthly auto-schedule template with fixed slots, series slots, playlists, and ad frequency.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "daysOfWeek": { "type": "array" },
+        "slots": { "type": "array" },
+        "adWindows": { "type": "array" },
+        "autoFillPlaylistId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "daysOfWeek", "slots", "autoFillPlaylistId", "createdAt", "updatedAt"]
+    },
+    "ScheduleDay": {
+      "title": "ScheduleDay",
+      "description": "Daily broadcast rundown containing fixed-time anchors, ad interrupts, playlists, and series chapters.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "blocks": { "type": "array" },
+        "totalDurationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dateKey", "blocks", "totalDurationSec", "createdAt", "updatedAt"]
+    },
+    "VmixConfig": {
+      "title": "VmixConfig",
+      "description": "vMix Web Controller connection and playout transition parameters.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "host": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "port": { "type": "integer" },
+        "bridgeUrl": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "connectionMode": { "type": "string", "enum": ["simulator", "bridge", "direct"] },
+        "defaultTransition": { "type": "string", "enum": ["Cut", "Fade", "Merge", "Wipe"] },
+        "transitionMs": { "type": "integer" },
+        "adInputNumber": { "type": "integer" },
+        "overlayChannel": { "type": "integer" },
+        "overlayInputNumber": { "type": "integer" },
+        "enableOverlays": { "type": "boolean" },
+        "autoLoadInputs": { "type": "boolean" },
+        "autoRemovePreviousInput": { "type": "boolean" },
+        "autoRefreshDailyVideos": { "type": "boolean" },
+        "dailyRefreshTime": { "type": "string", "minLength": 4, "maxLength": 8 },
+        "pollIntervalMs": { "type": "integer" },
+        "autoResumePrerollSec": { "type": "integer" },
+        "enablePreloadPreview": { "type": "boolean" },
+        "preloadLeadSec": { "type": "integer" },
+        "useVmixEndOfFileTrigger": { "type": "boolean" },
+        "emergencyInputNumber": { "type": "integer" },
+        "emergencyFilePath": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "autoFallbackToEmergency": { "type": "boolean" },
+        "forceAudioOn": { "type": "boolean" },
+        "autoStartWithWindows": { "type": "boolean" },
+        "autoStartBroadcastOnBoot": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "host",
+        "port",
+        "bridgeUrl",
+        "connectionMode",
+        "defaultTransition",
+        "transitionMs",
+        "adInputNumber",
+        "overlayChannel",
+        "overlayInputNumber",
+        "enableOverlays",
+        "autoLoadInputs",
+        "pollIntervalMs",
+        "autoResumePrerollSec",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserStationProfile" },
+      "description": "Operator profile and station name."
+    },
+    "/users/{userId}/mediaItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MediaItem" },
+      "description": "Media assets owned by the operator."
+    },
+    "/users/{userId}/series/{seriesId}": {
+      "schema": { "$ref": "#/entities/Series" },
+      "description": "Episodic series and chapter queue owned by the operator."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Time-slotted playlists owned by the operator."
+    },
+    "/users/{userId}/adPods/{podId}": {
+      "schema": { "$ref": "#/entities/AdPod" },
+      "description": "Commercial break pods owned by the operator."
+    },
+    "/users/{userId}/dayTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/DayTemplate" },
+      "description": "Weekly/monthly auto-schedule templates owned by the operator."
+    },
+    "/users/{userId}/scheduleDays/{dayId}": {
+      "schema": { "$ref": "#/entities/ScheduleDay" },
+      "description": "Generated or edited broadcast rundowns keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/vmixConfig/{configId}": {
+      "schema": { "$ref": "#/entities/VmixConfig" },
+      "description": "vMix connection and transition settings."
+    }
+  }
+}
