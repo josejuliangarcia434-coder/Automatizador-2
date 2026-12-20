@@ -12,6 +12,7 @@ import {
   Layers,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -248,6 +249,12 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [draggingSlotId, setDraggingSlotId] = useState<string | null>(null);
   const [dropTargetSlotId, setDropTargetSlotId] = useState<string | null>(null);
   const [isTplTableDropOver, setIsTplTableDropOver] = useState(false);
+
+  // 1-tap quick replace video/content state inside templates
+  const [replacingSlotId, setReplacingSlotId] = useState<string | null>(null);
+  const [replaceSearch, setReplaceSearch] = useState('');
+  const [replaceCatFilter, setReplaceCatFilter] = useState<string>('all');
+  const [replaceNotice, setReplaceNotice] = useState<string | null>(null);
 
   // Separate ad windows editor state (supports creating AND editing existing windows)
   const [editingWinId, setEditingWinId] = useState<string | null>(null);
@@ -988,6 +995,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const handleRemoveSlot = async (slotId: string) => {
     if (!selectedTpl) return;
     if (editingSlotId === slotId) resetSlotForm();
+    if (replacingSlotId === slotId) setReplacingSlotId(null);
     await onSaveTemplate(
       {
         ...selectedTpl,
@@ -995,6 +1003,35 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       },
       false
     );
+  };
+
+  const handleOpenQuickReplace = (slot: TemplateSlot) => {
+    if (replacingSlotId === slot.id) {
+      setReplacingSlotId(null);
+      return;
+    }
+    setReplacingSlotId(slot.id);
+    setReplaceSearch('');
+    if (slot.type === 'fixed_media') {
+      const cur = mediaItems.find((m) => m.id === slot.refId);
+      setReplaceCatFilter(cur ? getItemCategoryLabel(cur) : 'all');
+    } else {
+      setReplaceCatFilter('all');
+    }
+  };
+
+  const handleQuickReplaceSlot = async (slot: TemplateSlot, newRefId: string, newLabel: string) => {
+    if (!selectedTpl || newRefId === slot.refId) {
+      setReplacingSlotId(null);
+      return;
+    }
+    const updatedSlots = selectedTpl.slots.map((s) =>
+      s.id === slot.id ? { ...s, refId: newRefId } : s
+    );
+    await onSaveTemplate({ ...selectedTpl, slots: updatedSlots }, false);
+    setReplacingSlotId(null);
+    setReplaceNotice(`Franja ${slot.startTime} reemplazada por "${newLabel}".`);
+    window.setTimeout(() => setReplaceNotice(null), 4000);
   };
 
   const filteredTplCatalogMedia = useMemo(() => {
@@ -2813,6 +2850,18 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                 }
               }}
             >
+              {replaceNotice && (
+                <div className="px-3 py-2 bg-emerald-950/40 border-b border-emerald-700/50 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
+                  <span>{replaceNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setReplaceNotice(null)}
+                    className="text-emerald-300 hover:text-white underline"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              )}
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-[11px] text-slate-400">
@@ -2845,8 +2894,8 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                       .map((slot) => {
                         const isDropRow = dropTargetSlotId === slot.id;
                         return (
+                          <React.Fragment key={slot.id}>
                           <tr
-                            key={slot.id}
                             draggable
                             onDragStart={(e) => {
                               setDraggingSlotId(slot.id);
@@ -2926,6 +2975,23 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                             <td className="py-2.5 px-3 text-right whitespace-nowrap">
                               <button
                                 type="button"
+                                onClick={() => handleOpenQuickReplace(slot)}
+                                title={
+                                  slot.type === 'fixed_media'
+                                    ? 'Reemplazar este video con un toque'
+                                    : 'Reemplazar contenido con un toque'
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border mr-1.5 transition-colors ${
+                                  replacingSlotId === slot.id
+                                    ? 'bg-sky-600/30 border-sky-500 text-sky-200'
+                                    : 'bg-slate-800/80 border-slate-700 text-sky-300 hover:bg-sky-600 hover:text-white hover:border-sky-500'
+                                }`}
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Reemplazar
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleStartEditSlot(slot)}
                                 aria-label="Editar franja"
                                 title="Editar franja"
@@ -2944,6 +3010,143 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                               </button>
                             </td>
                           </tr>
+                          {replacingSlotId === slot.id && (() => {
+                            const q = replaceSearch.trim().toLowerCase();
+                            const mediaOptions = mediaItems.filter((m) => {
+                              if (
+                                replaceCatFilter !== 'all' &&
+                                getItemCategoryLabel(m) !== replaceCatFilter
+                              ) {
+                                return false;
+                              }
+                              if (!q) return true;
+                              return (
+                                m.title.toLowerCase().includes(q) ||
+                                getItemCategoryLabel(m).toLowerCase().includes(q)
+                              );
+                            });
+                            const seriesOptions = seriesList.filter(
+                              (s) => !q || s.title.toLowerCase().includes(q)
+                            );
+                            const plOptions = playlists.filter(
+                              (p) => !q || p.name.toLowerCase().includes(q)
+                            );
+                            return (
+                              <tr className="bg-sky-950/15 border-t border-sky-700/40">
+                                <td colSpan={6} className="p-3 space-y-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                      <span className="font-semibold text-sky-300">
+                                        Elige el reemplazo (1 toque):
+                                      </span>
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        value={replaceSearch}
+                                        onChange={(e) => setReplaceSearch(e.target.value)}
+                                        placeholder="Buscar..."
+                                        className="bg-[#0B0F17] border border-slate-700 rounded px-2.5 py-1 text-[11px] text-white w-44"
+                                      />
+                                      {slot.type === 'fixed_media' && (
+                                        <select
+                                          value={replaceCatFilter}
+                                          onChange={(e) => setReplaceCatFilter(e.target.value)}
+                                          className="bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                                        >
+                                          <option value="all">Todas las categorías</option>
+                                          {mediaCategories.map((c) => (
+                                            <option key={c} value={c}>
+                                              {c}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setReplacingSlotId(null)}
+                                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      Cancelar
+                                    </button>
+                                  </div>
+
+                                  <div className="flex gap-2 overflow-x-auto pb-1">
+                                    {slot.type === 'fixed_media' &&
+                                      mediaOptions.slice(0, 40).map((m) => (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          onClick={() =>
+                                            void handleQuickReplaceSlot(slot, m.id, m.title)
+                                          }
+                                          className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
+                                            m.id === slot.refId
+                                              ? 'bg-sky-900/40 border-sky-500 text-sky-200'
+                                              : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
+                                          }`}
+                                        >
+                                          <div className="text-[11px] font-medium truncate">
+                                            {m.title}
+                                          </div>
+                                          <div className="text-[10px] font-mono text-slate-400 truncate">
+                                            {formatDurationCompact(m.durationSec)} ·{' '}
+                                            {getItemCategoryLabel(m)}
+                                          </div>
+                                        </button>
+                                      ))}
+                                    {slot.type === 'series' &&
+                                      seriesOptions.map((s) => (
+                                        <button
+                                          key={s.id}
+                                          type="button"
+                                          onClick={() =>
+                                            void handleQuickReplaceSlot(slot, s.id, s.title)
+                                          }
+                                          className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
+                                            s.id === slot.refId
+                                              ? 'bg-sky-900/40 border-sky-500 text-sky-200'
+                                              : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
+                                          }`}
+                                        >
+                                          <div className="text-[11px] font-medium truncate">
+                                            {s.title}
+                                          </div>
+                                          <div className="text-[10px] font-mono text-slate-400">
+                                            {s.episodes.length} episodios
+                                          </div>
+                                        </button>
+                                      ))}
+                                    {(slot.type === 'playlist' ||
+                                      slot.type === 'playlist_rotate') &&
+                                      plOptions.map((p) => (
+                                        <button
+                                          key={p.id}
+                                          type="button"
+                                          onClick={() =>
+                                            void handleQuickReplaceSlot(slot, p.id, p.name)
+                                          }
+                                          className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
+                                            p.id === slot.refId
+                                              ? 'bg-sky-900/40 border-sky-500 text-sky-200'
+                                              : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
+                                          }`}
+                                        >
+                                          <div className="text-[11px] font-medium truncate">
+                                            {p.name}
+                                          </div>
+                                          <div className="text-[10px] font-mono text-slate-400">
+                                            {p.mediaIds.length} videos
+                                          </div>
+                                        </button>
+                                      ))}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })()}
+                        </React.Fragment>
                         );
                       })
                   )}

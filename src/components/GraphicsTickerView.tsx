@@ -10,11 +10,23 @@ import {
   FolderDown,
   Globe,
   Image as ImageIcon,
+  Plus,
+  RotateCcw,
+  Send,
   Subtitles,
+  Trash2,
 } from 'lucide-react';
-import { GraphicsLiveSnapshot, OverlayGraphicsConfig, VmixConfig } from '../types/broadcast';
-import { buildOverlayUrl, getOverlayApiBaseUrl } from '../utils/graphicsConfig';
 import {
+  CustomOverlayTitle,
+  CustomTitlePosition,
+  GraphicsLiveSnapshot,
+  OverlayGraphicsConfig,
+  VmixConfig,
+} from '../types/broadcast';
+import { buildOverlayUrl, getOverlayApiBaseUrl } from '../utils/graphicsConfig';
+import { generateId } from '../utils/timecode';
+import {
+  buildCustomXamlTitle,
   buildNativeXamlTitle,
   downloadDataUrl,
   downloadTextFile,
@@ -27,10 +39,17 @@ interface GraphicsTickerViewProps {
   config: OverlayGraphicsConfig;
   snapshot: GraphicsLiveSnapshot;
   vmixConfig: VmixConfig;
+  autoNowTitle?: string;
+  autoNowSubtitle?: string;
+  autoNextTitle?: string;
+  autoNextSubtitle?: string;
+  autoNextStartTime?: string;
   onChangeConfig: (next: OverlayGraphicsConfig) => void;
   onToggleNowLive: (visible?: boolean) => void;
   onToggleNextLive: (visible?: boolean) => void;
   onPushVmixNowNextText: () => Promise<void>;
+  onToggleCustomTitle?: (id: string, visible?: boolean) => void;
+  onPushCustomTitle?: (item: CustomOverlayTitle) => Promise<void>;
 }
 
 const OVERLAY_CHANNELS = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -48,10 +67,17 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
   config,
   snapshot,
   vmixConfig,
+  autoNowTitle,
+  autoNowSubtitle,
+  autoNextTitle,
+  autoNextSubtitle,
+  autoNextStartTime,
   onChangeConfig,
   onToggleNowLive,
   onToggleNextLive,
   onPushVmixNowNextText,
+  onToggleCustomTitle,
+  onPushCustomTitle,
 }) => {
   const [routeTab, setRouteTab] = useState<'xaml' | 'png' | 'browser'>('xaml');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -130,6 +156,60 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
     } finally {
       setSyncingText(false);
     }
+  };
+
+  const customTitles = config.customTitles || [];
+
+  const handleAddCustomTitle = () => {
+    const usedChannels = new Set([
+      config.nowPlayingOverlayChannel,
+      config.upNextOverlayChannel,
+      ...customTitles.map((t) => t.overlayChannel),
+    ]);
+    const freeChannel = [6, 7, 8, 3, 4, 5].find((c) => !usedChannels.has(c)) || 6;
+    const newItem: CustomOverlayTitle = {
+      id: generateId('ttl'),
+      badge: 'TRANSMISIÓN ESPECIAL',
+      title: 'Título personalizado',
+      subtitle: 'Edita este texto a voluntad',
+      overlayChannel: freeChannel,
+      inputNumber: 0,
+      vmixTitleField: 'Label.Text',
+      vmixProgramField: 'Program.Text',
+      vmixSubtitleField: 'Subtitle.Text',
+      accentColor: '#38BDF8',
+      position: 'bottom-left',
+      visible: false,
+    };
+    patch({ customTitles: [...customTitles, newItem] });
+    setSavedNotice('Nuevo título personalizado agregado. Edítalo abajo y enciéndelo cuando lo necesites.');
+  };
+
+  const handleUpdateCustomTitle = (id: string, partial: Partial<CustomOverlayTitle>) => {
+    patch({
+      customTitles: customTitles.map((t) => (t.id === id ? { ...t, ...partial } : t)),
+    });
+  };
+
+  const handleDeleteCustomTitle = (id: string) => {
+    patch({
+      customTitles: customTitles.filter((t) => t.id !== id),
+    });
+  };
+
+  const handleExportCustomXaml = (item: CustomOverlayTitle, idx: number) => {
+    const safeSlug = (item.badge || `titulo_${idx + 1}`)
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24);
+    const filename = `CanalFlow_${safeSlug || `Titulo${idx + 1}`}.xaml`;
+    const content = buildCustomXamlTitle(item, config);
+    void saveAssetToLocalBridge(
+      `/api/graphics/save-xaml/custom_${idx + 1}`,
+      { filename, content },
+      () => downloadTextFile(filename, content, 'application/xml;charset=utf-8'),
+      filename
+    );
   };
 
   const urlNow = buildOverlayUrl('now', vmixConfig, config.overlayKeyMode);
@@ -280,8 +360,59 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
               >
                 {snapshot.nextTitle || 'Santo Rosario'}
               </div>
+              {snapshot.nextSubtitle && (
+                <div className="text-[11px] text-slate-300 truncate">{snapshot.nextSubtitle}</div>
+              )}
             </div>
           </div>
+
+          {/* Custom Extra Titles Preview */}
+          {!snapshot.isAdBreak &&
+            customTitles
+              .filter((ct) => ct.visible && (ct.title.trim() || ct.badge.trim()))
+              .map((ct) => {
+                const posClass =
+                  ct.position === 'bottom-right'
+                    ? 'right-[4%] bottom-[26%]'
+                    : ct.position === 'top-left'
+                      ? 'left-[4%] top-[8%]'
+                      : ct.position === 'top-right'
+                        ? 'right-[4%] top-[8%]'
+                        : 'left-[4%] bottom-[26%]';
+                return (
+                  <div
+                    key={ct.id}
+                    className={`absolute ${posClass} max-w-[42%] flex items-stretch rounded-lg overflow-hidden border border-white/15 shadow-2xl`}
+                    style={{ backgroundColor: hexToRgba(config.bgColor, 0.92) }}
+                  >
+                    <div
+                      className="w-1.5 shrink-0"
+                      style={{ backgroundColor: ct.accentColor || config.accentColor }}
+                    />
+                    <div className="px-3.5 py-2 min-w-0">
+                      {ct.badge && (
+                        <div
+                          className="text-[10px] font-extrabold tracking-[0.18em] uppercase truncate"
+                          style={{ color: ct.accentColor || config.accentColor }}
+                        >
+                          {ct.badge}
+                        </div>
+                      )}
+                      {ct.title && (
+                        <div
+                          className="text-sm font-extrabold leading-tight truncate mt-0.5"
+                          style={{ color: config.textColor }}
+                        >
+                          {ct.title}
+                        </div>
+                      )}
+                      {ct.subtitle && (
+                        <div className="text-[11px] text-slate-300 truncate">{ct.subtitle}</div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
         </div>
       </div>
 
@@ -342,6 +473,46 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
               onChange={(e) => patch({ nowPlayingLabel: e.target.value })}
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#0B0F17]/70 border border-slate-800/80 rounded-lg p-3">
+            <div className="space-y-1 sm:col-span-2 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-amber-300">
+                Texto personalizado (opcional — deja vacío para automático)
+              </span>
+              {(config.nowPlayingCustomTitle || config.nowPlayingCustomSubtitle) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({ nowPlayingCustomTitle: '', nowPlayingCustomSubtitle: '' })
+                  }
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-300 hover:text-white underline whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Volver a automático
+                </button>
+              )}
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] text-slate-400 block">Título principal</label>
+              <input
+                type="text"
+                value={config.nowPlayingCustomTitle || ''}
+                onChange={(e) => patch({ nowPlayingCustomTitle: e.target.value })}
+                placeholder={`Auto: ${autoNowTitle || snapshot.stationName || 'En emisión'}`}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] text-slate-400 block">Subtítulo</label>
+              <input
+                type="text"
+                value={config.nowPlayingCustomSubtitle || ''}
+                onChange={(e) => patch({ nowPlayingCustomSubtitle: e.target.value })}
+                placeholder={`Auto: ${autoNowSubtitle || 'Programación regular'}`}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -459,6 +630,62 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-[#0B0F17]/70 border border-slate-800/80 rounded-lg p-3">
+            <div className="sm:col-span-3 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-emerald-300">
+                Texto personalizado (opcional — deja vacío para automático)
+              </span>
+              {(config.upNextCustomTitle ||
+                config.upNextCustomSubtitle ||
+                config.upNextCustomTime) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      upNextCustomTitle: '',
+                      upNextCustomSubtitle: '',
+                      upNextCustomTime: '',
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-300 hover:text-white underline whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Volver a automático
+                </button>
+              )}
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-[10px] text-slate-400 block">Próximo título</label>
+              <input
+                type="text"
+                value={config.upNextCustomTitle || ''}
+                onChange={(e) => patch({ upNextCustomTitle: e.target.value })}
+                placeholder={`Auto: ${autoNextTitle || 'Próximo programa'}`}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] text-slate-400 block">Hora (HH:MM)</label>
+              <input
+                type="text"
+                value={config.upNextCustomTime || ''}
+                onChange={(e) => patch({ upNextCustomTime: e.target.value })}
+                placeholder={autoNextStartTime ? autoNextStartTime.slice(0, 5) : '12:00'}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-3">
+              <label className="text-[10px] text-slate-400 block">Subtítulo</label>
+              <input
+                type="text"
+                value={config.upNextCustomSubtitle || ''}
+                onChange={(e) => patch({ upNextCustomSubtitle: e.target.value })}
+                placeholder={`Auto: ${autoNextSubtitle || 'Próximo programa'}`}
+                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-[11px] text-slate-400 block">
@@ -522,6 +749,245 @@ export const GraphicsTickerView: React.FC<GraphicsTickerViewProps> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* 3. Custom Extra Titles */}
+      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-sky-300">
+              3. Títulos Adicionales Personalizados ({customTitles.length})
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Agrega tantos rótulos extra como necesites (avisos parroquiales, eventos en vivo, horarios de misa, cintillos especiales).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleAddCustomTitle}
+            className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Agregar título
+          </button>
+        </div>
+
+        {customTitles.length === 0 ? (
+          <div className="text-center py-6 border border-dashed border-slate-700 rounded-lg text-xs text-slate-500">
+            Aún no has agregado títulos adicionales. Haz clic en <strong className="text-sky-300">“+ Agregar título”</strong> para crear uno nuevo.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {customTitles.map((item, idx) => (
+              <div
+                key={item.id}
+                className={`bg-[#0B0F17] border rounded-xl p-4 space-y-3 text-xs ${
+                  item.visible ? 'border-sky-500/70' : 'border-slate-800'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: item.accentColor || config.accentColor }}
+                    />
+                    <span className="font-semibold text-white truncate">
+                      {item.badge || `Título #${idx + 1}`}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      C{item.overlayChannel}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onToggleCustomTitle) {
+                          onToggleCustomTitle(item.id);
+                        } else {
+                          handleUpdateCustomTitle(item.id, { visible: !item.visible });
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border flex items-center gap-1 ${
+                        item.visible
+                          ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {item.visible ? (
+                        <Eye className="w-3 h-3" />
+                      ) : (
+                        <EyeOff className="w-3 h-3" />
+                      )}
+                      {item.visible ? 'ON' : 'OFF'}
+                    </button>
+                    {onPushCustomTitle && item.inputNumber > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onPushCustomTitle(item);
+                          setSavedNotice(`Texto enviado a vMix Input #${item.inputNumber}.`);
+                        }}
+                        title="Actualizar texto en vMix"
+                        className="p-1.5 bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white rounded-md"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleExportCustomXaml(item, idx)}
+                      title="Exportar plantilla .XAML para vMix"
+                      className="p-1.5 bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white rounded-md"
+                    >
+                      <FolderDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCustomTitle(item.id)}
+                      title="Eliminar título"
+                      className="p-1.5 text-slate-500 hover:text-red-400 rounded-md"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-400 block">Etiqueta superior</label>
+                    <input
+                      type="text"
+                      value={item.badge}
+                      onChange={(e) => handleUpdateCustomTitle(item.id, { badge: e.target.value })}
+                      className="w-full bg-[#111827] border border-slate-700 rounded px-2.5 py-1.5 text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-400 block">Posición en pantalla</label>
+                    <select
+                      value={item.position}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, {
+                          position: e.target.value as CustomTitlePosition,
+                        })
+                      }
+                      className="w-full bg-[#111827] border border-slate-700 rounded px-2.5 py-1.5 text-white"
+                    >
+                      <option value="bottom-left">Abajo izquierda</option>
+                      <option value="bottom-right">Abajo derecha</option>
+                      <option value="top-left">Arriba izquierda</option>
+                      <option value="top-right">Arriba derecha</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10px] text-slate-400 block">Título principal</label>
+                  <input
+                    type="text"
+                    value={item.title}
+                    onChange={(e) => handleUpdateCustomTitle(item.id, { title: e.target.value })}
+                    className="w-full bg-[#111827] border border-slate-700 rounded px-2.5 py-1.5 text-white font-medium"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10px] text-slate-400 block">Subtítulo (opcional)</label>
+                  <input
+                    type="text"
+                    value={item.subtitle}
+                    onChange={(e) => handleUpdateCustomTitle(item.id, { subtitle: e.target.value })}
+                    className="w-full bg-[#111827] border border-slate-700 rounded px-2.5 py-1.5 text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-400 block">Overlay (1–8)</label>
+                    <select
+                      value={item.overlayChannel}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, {
+                          overlayChannel: Number(e.target.value),
+                        })
+                      }
+                      className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 font-mono text-white"
+                    >
+                      {OVERLAY_CHANNELS.map((ch) => (
+                        <option key={ch} value={ch}>
+                          C{ch}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-400 block">Input vMix</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={item.inputNumber}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, {
+                          inputNumber: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 font-mono text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-400 block">Color</label>
+                    <input
+                      type="color"
+                      value={item.accentColor || '#38BDF8'}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, { accentColor: e.target.value })
+                      }
+                      className="w-full h-[30px] bg-transparent border border-slate-700 rounded cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80">
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-500 block">Campo Etiqueta</label>
+                    <input
+                      type="text"
+                      value={item.vmixTitleField}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, { vmixTitleField: e.target.value })
+                      }
+                      className="w-full bg-[#111827] border border-slate-800 rounded px-2 py-1 text-[10px] font-mono text-slate-300"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-500 block">Campo Título</label>
+                    <input
+                      type="text"
+                      value={item.vmixProgramField}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, { vmixProgramField: e.target.value })
+                      }
+                      className="w-full bg-[#111827] border border-slate-800 rounded px-2 py-1 text-[10px] font-mono text-slate-300"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-500 block">Campo Subtítulo</label>
+                    <input
+                      type="text"
+                      value={item.vmixSubtitleField || ''}
+                      onChange={(e) =>
+                        handleUpdateCustomTitle(item.id, { vmixSubtitleField: e.target.value })
+                      }
+                      className="w-full bg-[#111827] border border-slate-800 rounded px-2 py-1 text-[10px] font-mono text-slate-300"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Shared Visual Colors */}

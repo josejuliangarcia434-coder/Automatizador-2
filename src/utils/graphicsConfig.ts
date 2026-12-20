@@ -16,6 +16,8 @@ export const DEFAULT_GRAPHICS_CONFIG: OverlayGraphicsConfig = {
   nowPlayingOverlayChannel: 4,
   nowPlayingOverlayInputNumber: 0,
   nowPlayingLabel: 'ESTÁS VIENDO',
+  nowPlayingCustomTitle: '',
+  nowPlayingCustomSubtitle: '',
   nowPlayingAutoShow: true,
   nowPlayingDurationSec: 12,
   nowPlayingRepeatMin: 15,
@@ -24,12 +26,16 @@ export const DEFAULT_GRAPHICS_CONFIG: OverlayGraphicsConfig = {
   upNextOverlayChannel: 5,
   upNextOverlayInputNumber: 0,
   upNextLabel: 'A CONTINUACIÓN',
+  upNextCustomTitle: '',
+  upNextCustomSubtitle: '',
+  upNextCustomTime: '',
   upNextAutoShow: true,
   upNextLeadSec: 90,
   upNextDurationSec: 15,
   upNextVmixTitleField: 'Headline.Text',
   upNextVmixProgramField: 'Description.Text',
   upNextVmixTimeField: 'Time.Text',
+  customTitles: [],
 };
 
 export function loadGraphicsConfig(): OverlayGraphicsConfig {
@@ -64,6 +70,10 @@ export function loadGraphicsConfig(): OverlayGraphicsConfig {
         Math.min(200, Number(parsed.nowPlayingOverlayInputNumber) || 0)
       ),
       nowPlayingLabel: parsed.nowPlayingLabel || DEFAULT_GRAPHICS_CONFIG.nowPlayingLabel,
+      nowPlayingCustomTitle:
+        typeof parsed.nowPlayingCustomTitle === 'string' ? parsed.nowPlayingCustomTitle : '',
+      nowPlayingCustomSubtitle:
+        typeof parsed.nowPlayingCustomSubtitle === 'string' ? parsed.nowPlayingCustomSubtitle : '',
       nowPlayingAutoShow:
         typeof parsed.nowPlayingAutoShow === 'boolean'
           ? parsed.nowPlayingAutoShow
@@ -89,6 +99,12 @@ export function loadGraphicsConfig(): OverlayGraphicsConfig {
         Math.min(200, Number(parsed.upNextOverlayInputNumber) || 0)
       ),
       upNextLabel: parsed.upNextLabel || DEFAULT_GRAPHICS_CONFIG.upNextLabel,
+      upNextCustomTitle:
+        typeof parsed.upNextCustomTitle === 'string' ? parsed.upNextCustomTitle : '',
+      upNextCustomSubtitle:
+        typeof parsed.upNextCustomSubtitle === 'string' ? parsed.upNextCustomSubtitle : '',
+      upNextCustomTime:
+        typeof parsed.upNextCustomTime === 'string' ? parsed.upNextCustomTime : '',
       upNextAutoShow:
         typeof parsed.upNextAutoShow === 'boolean'
           ? parsed.upNextAutoShow
@@ -101,6 +117,37 @@ export function loadGraphicsConfig(): OverlayGraphicsConfig {
         parsed.upNextVmixProgramField || DEFAULT_GRAPHICS_CONFIG.upNextVmixProgramField,
       upNextVmixTimeField:
         parsed.upNextVmixTimeField || DEFAULT_GRAPHICS_CONFIG.upNextVmixTimeField,
+      customTitles: Array.isArray(parsed.customTitles)
+        ? parsed.customTitles
+            .filter((t) => t && typeof t.id === 'string')
+            .map((t) => ({
+              id: t.id,
+              badge: typeof t.badge === 'string' ? t.badge : 'TÍTULO',
+              title: typeof t.title === 'string' ? t.title : '',
+              subtitle: typeof t.subtitle === 'string' ? t.subtitle : '',
+              overlayChannel: Math.max(1, Math.min(8, Number(t.overlayChannel) || 6)),
+              inputNumber: Math.max(0, Math.min(200, Number(t.inputNumber) || 0)),
+              vmixTitleField:
+                typeof t.vmixTitleField === 'string' && t.vmixTitleField
+                  ? t.vmixTitleField
+                  : 'Label.Text',
+              vmixProgramField:
+                typeof t.vmixProgramField === 'string' && t.vmixProgramField
+                  ? t.vmixProgramField
+                  : 'Program.Text',
+              vmixSubtitleField:
+                typeof t.vmixSubtitleField === 'string' ? t.vmixSubtitleField : 'Subtitle.Text',
+              accentColor:
+                typeof t.accentColor === 'string' && t.accentColor ? t.accentColor : '#D97706',
+              position:
+                t.position === 'bottom-right' ||
+                t.position === 'top-left' ||
+                t.position === 'top-right'
+                  ? t.position
+                  : 'bottom-left',
+              visible: Boolean(t.visible),
+            }))
+        : [],
     };
   } catch {
     return { ...DEFAULT_GRAPHICS_CONFIG };

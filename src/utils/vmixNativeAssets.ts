@@ -1,4 +1,4 @@
-import { GraphicsLiveSnapshot, OverlayGraphicsConfig } from '../types/broadcast';
+import { CustomOverlayTitle, GraphicsLiveSnapshot, OverlayGraphicsConfig } from '../types/broadcast';
 
 function escapeXml(value: string): string {
   return String(value || '')
@@ -104,6 +104,55 @@ export function buildNativeXamlTitle(
           <TextBlock x:Name="Program" Text="${escapeXml(snapshot.nextTitle || 'Próximo programa')}"
                      FontFamily="Segoe UI" FontSize="34" FontWeight="Bold" Foreground="${textCol}"
                      TextTrimming="CharacterEllipsis" Margin="0,4,0,0" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>
+`;
+}
+
+export function buildCustomXamlTitle(
+  item: CustomOverlayTitle,
+  config: OverlayGraphicsConfig
+): string {
+  const bgSolid = toWpfHex(config.bgColor, 'EB', '#EB0B1220');
+  const accent = toWpfHex(item.accentColor || config.accentColor, 'FF', '#FFD97706');
+  const textCol = toWpfHex(config.textColor, 'FF', '#FFF8FAFC');
+  const hAlign = item.position === 'bottom-right' || item.position === 'top-right' ? 'Right' : 'Left';
+  const vAlign = item.position === 'top-left' || item.position === 'top-right' ? 'Top' : 'Bottom';
+  const margin =
+    item.position === 'top-left'
+      ? '48,48,0,0'
+      : item.position === 'top-right'
+        ? '0,48,48,0'
+        : item.position === 'bottom-right'
+          ? '0,0,48,180'
+          : '48,0,0,180';
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Width="1920" Height="1080" Background="Transparent">
+  <Grid Background="Transparent">
+    <Border HorizontalAlignment="${hAlign}" VerticalAlignment="${vAlign}"
+            Margin="${margin}" CornerRadius="10"
+            Background="${bgSolid}" BorderBrush="#33FFFFFF" BorderThickness="1" MaxWidth="980">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="10" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Background="${accent}" CornerRadius="10,0,0,10" />
+        <StackPanel Grid.Column="1" Margin="24,14,32,16">
+          <TextBlock x:Name="Label" Text="${escapeXml(item.badge || 'TÍTULO')}"
+                     FontFamily="Segoe UI" FontSize="17" FontWeight="Bold" Foreground="${accent}" />
+          <TextBlock x:Name="Program" Text="${escapeXml(item.title || '')}"
+                     FontFamily="Segoe UI" FontSize="36" FontWeight="Bold" Foreground="${textCol}"
+                     TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+          <TextBlock x:Name="Subtitle" Text="${escapeXml(item.subtitle || '')}"
+                     FontFamily="Segoe UI" FontSize="20" Foreground="#DDE2E8F0"
+                     TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
         </StackPanel>
       </Grid>
     </Border>

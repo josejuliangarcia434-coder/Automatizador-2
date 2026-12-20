@@ -18,6 +18,7 @@ import { useBroadcastStore } from './hooks/useBroadcastStore';
 import { usePlayoutEngine } from './hooks/usePlayoutEngine';
 import {
   AppSection,
+  CustomOverlayTitle,
   GraphicsLiveSnapshot,
   OverlayGraphicsConfig,
   ScheduleBlock,
@@ -205,8 +206,8 @@ function BroadcastWorkspace() {
 
   const isAdBreakActive = Boolean(engine.playout.interruptedProgram);
 
-  const nowTitle = engine.currentBlock?.title || store.stationName;
-  const nowSubtitle = isAdBreakActive
+  const autoNowTitle = engine.currentBlock?.title || store.stationName;
+  const autoNowSubtitle = isAdBreakActive
     ? 'Pausa comercial'
     : engine.currentBlock?.subtitle ||
       (engine.currentBlock?.sourceType === 'series_episode'
@@ -218,13 +219,23 @@ function BroadcastWorkspace() {
             : 'Programación regular');
   const nowStartTime = engine.currentBlock?.startTime?.slice(0, 8) || '';
 
-  const nextTitle = engine.nextBlock?.title || '';
-  const nextSubtitle = engine.nextBlock
+  const autoNextTitle = engine.nextBlock?.title || '';
+  const autoNextSubtitle = engine.nextBlock
     ? engine.nextBlock.startTime
       ? `A las ${engine.nextBlock.startTime.slice(0, 5)}`
       : engine.nextBlock.subtitle || 'Próximo programa'
     : '';
-  const nextStartTime = engine.nextBlock?.startTime?.slice(0, 8) || '';
+  const autoNextStartTime = engine.nextBlock?.startTime?.slice(0, 8) || '';
+
+  const nowTitle = graphicsConfig.nowPlayingCustomTitle?.trim() || autoNowTitle;
+  const nowSubtitle = graphicsConfig.nowPlayingCustomSubtitle?.trim() || autoNowSubtitle;
+  const nextTitle = graphicsConfig.upNextCustomTitle?.trim() || autoNextTitle;
+  const nextSubtitle = graphicsConfig.upNextCustomSubtitle?.trim() || autoNextSubtitle;
+  const nextStartTime = graphicsConfig.upNextCustomTime?.trim() || autoNextStartTime;
+  const customTitles = useMemo(
+    () => graphicsConfig.customTitles || [],
+    [graphicsConfig.customTitles]
+  );
 
   const liveSnapshot = useMemo<GraphicsLiveSnapshot>(
     () => ({
@@ -239,9 +250,11 @@ function BroadcastWorkspace() {
       nextStartTime,
       nowVisible,
       nextVisible,
+      customTitles,
       updatedAtMs: Date.now(),
     }),
     [
+      customTitles,
       engine.playout.isRunning,
       isAdBreakActive,
       nextStartTime,
@@ -405,6 +418,52 @@ function BroadcastWorkspace() {
     nowTitle,
     store.vmixConfig,
   ]);
+
+  const handlePushCustomTitle = useCallback(
+    async (item: CustomOverlayTitle) => {
+      if (store.vmixConfig.connectionMode === 'simulator' || item.inputNumber <= 0) return;
+      const matched = engine.vmixStatus.inputs.find((inp) => inp.number === item.inputNumber);
+      const targetRef = matched?.key || item.inputNumber;
+      if (item.vmixTitleField) {
+        await setVmixTitleText(store.vmixConfig, targetRef, item.vmixTitleField, item.badge);
+      }
+      if (item.vmixProgramField) {
+        await setVmixTitleText(store.vmixConfig, targetRef, item.vmixProgramField, item.title);
+      }
+      if (item.vmixSubtitleField && item.subtitle) {
+        await setVmixTitleText(store.vmixConfig, targetRef, item.vmixSubtitleField, item.subtitle);
+      }
+    },
+    [engine.vmixStatus.inputs, store.vmixConfig]
+  );
+
+  const handleToggleCustomTitle = useCallback(
+    async (titleId: string, forceVisible?: boolean) => {
+      const list = graphicsConfig.customTitles || [];
+      const item = list.find((t) => t.id === titleId);
+      if (!item) return;
+      const nextVis = forceVisible !== undefined ? forceVisible : !item.visible;
+      const updatedList = list.map((t) => (t.id === titleId ? { ...t, visible: nextVis } : t));
+      handleSaveGraphicsConfig({ ...graphicsConfig, customTitles: updatedList });
+
+      if (item.inputNumber > 0) {
+        await dispatchVmixOverlay(
+          item.badge || item.title || 'Título personalizado',
+          nextVis,
+          item.overlayChannel,
+          item.inputNumber,
+          [
+            { field: item.vmixTitleField, value: item.badge },
+            { field: item.vmixProgramField, value: item.title },
+            ...(item.vmixSubtitleField
+              ? [{ field: item.vmixSubtitleField, value: item.subtitle }]
+              : []),
+          ]
+        );
+      }
+    },
+    [dispatchVmixOverlay, graphicsConfig, handleSaveGraphicsConfig]
+  );
 
   const handleToggleNowPlayingLive = useCallback(
     async (forceVisible?: boolean): Promise<boolean> => {
@@ -1107,6 +1166,11 @@ function BroadcastWorkspace() {
               config={graphicsConfig}
               snapshot={liveSnapshot}
               vmixConfig={store.vmixConfig}
+              autoNowTitle={autoNowTitle}
+              autoNowSubtitle={autoNowSubtitle}
+              autoNextTitle={autoNextTitle}
+              autoNextSubtitle={autoNextSubtitle}
+              autoNextStartTime={autoNextStartTime}
               onChangeConfig={handleSaveGraphicsConfig}
               onToggleNowLive={(visible) => {
                 void handleToggleNowPlayingLive(visible);
@@ -1115,6 +1179,10 @@ function BroadcastWorkspace() {
                 void handleToggleUpNextLive(visible);
               }}
               onPushVmixNowNextText={handlePushVmixNowNextText}
+              onToggleCustomTitle={(id, visible) => {
+                void handleToggleCustomTitle(id, visible);
+              }}
+              onPushCustomTitle={handlePushCustomTitle}
             />
           )}
 

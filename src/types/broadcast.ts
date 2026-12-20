@@ -267,6 +267,23 @@ export interface AsRunLogEntry {
   notes: string;
 }
 
+export type CustomTitlePosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+
+export interface CustomOverlayTitle {
+  id: string;
+  badge: string;
+  title: string;
+  subtitle: string;
+  overlayChannel: number;
+  inputNumber: number;
+  vmixTitleField: string;
+  vmixProgramField: string;
+  vmixSubtitleField?: string;
+  accentColor: string;
+  position: CustomTitlePosition;
+  visible: boolean;
+}
+
 export interface OverlayGraphicsConfig {
   // Visual theme shared by "Estás viendo" and "A continuación"
   bgColor: string;
@@ -278,6 +295,8 @@ export interface OverlayGraphicsConfig {
   nowPlayingOverlayChannel: number;
   nowPlayingOverlayInputNumber: number;
   nowPlayingLabel: string;
+  nowPlayingCustomTitle?: string;
+  nowPlayingCustomSubtitle?: string;
   nowPlayingAutoShow: boolean;
   nowPlayingDurationSec: number; // 0 = siempre visible
   nowPlayingRepeatMin: number; // 0 = solo al inicio, >0 = repetir cada N minutos
@@ -287,12 +306,17 @@ export interface OverlayGraphicsConfig {
   upNextOverlayChannel: number;
   upNextOverlayInputNumber: number;
   upNextLabel: string;
+  upNextCustomTitle?: string;
+  upNextCustomSubtitle?: string;
+  upNextCustomTime?: string;
   upNextAutoShow: boolean;
   upNextLeadSec: number; // Seconds before block end to trigger "A continuación"
   upNextDurationSec: number;
   upNextVmixTitleField: string;
   upNextVmixProgramField: string;
   upNextVmixTimeField: string;
+  // Extra user-defined custom lower-thirds / titles
+  customTitles?: CustomOverlayTitle[];
 }
 
 export interface GraphicsLiveSnapshot {
@@ -307,6 +331,7 @@ export interface GraphicsLiveSnapshot {
   nextStartTime: string;
   nowVisible: boolean;
   nextVisible: boolean;
+  customTitles?: CustomOverlayTitle[];
   updatedAtMs: number;
 }
 

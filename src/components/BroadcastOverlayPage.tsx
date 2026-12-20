@@ -170,6 +170,56 @@ export const BroadcastOverlayPage: React.FC<BroadcastOverlayPageProps> = ({ mode
           </div>
         </div>
       )}
+
+      {/* Títulos personalizados adicionales */}
+      {!snapshot?.isAdBreak &&
+        (snapshot?.customTitles || [])
+          .filter((ct) => ct.visible && (ct.title.trim() || ct.badge.trim()))
+          .map((ct) => {
+            const posClass =
+              ct.position === 'bottom-right'
+                ? 'right-12 bottom-36'
+                : ct.position === 'top-left'
+                  ? 'left-12 top-12'
+                  : ct.position === 'top-right'
+                    ? 'right-12 top-12'
+                    : 'left-12 bottom-36';
+            return (
+              <div
+                key={ct.id}
+                className={`absolute ${posClass} flex items-stretch rounded-xl overflow-hidden border border-white/15 shadow-2xl max-w-[820px]`}
+                style={{ backgroundColor: hexToRgba(config.bgColor, 0.92) }}
+              >
+                <div
+                  className="w-2 shrink-0"
+                  style={{ backgroundColor: ct.accentColor || config.accentColor }}
+                />
+                <div className="px-6 py-3 min-w-[280px]">
+                  {ct.badge && (
+                    <div
+                      className="text-xs font-extrabold tracking-[0.2em] uppercase"
+                      style={{ color: ct.accentColor || config.accentColor }}
+                    >
+                      {ct.badge}
+                    </div>
+                  )}
+                  {ct.title && (
+                    <div
+                      className="text-[28px] font-extrabold leading-tight mt-0.5 truncate"
+                      style={{ color: config.textColor }}
+                    >
+                      {ct.title}
+                    </div>
+                  )}
+                  {ct.subtitle && (
+                    <div className="text-sm text-slate-200/90 truncate mt-0.5">
+                      {ct.subtitle}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
     </div>
   );
 };
