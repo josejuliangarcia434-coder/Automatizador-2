@@ -303,11 +303,11 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                 Jornada de emisión y balance de audio
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Sincronizado en la nube entre PC y Móvil. Permite cruzar medianoche sin cortar programas nocturnos.
+                Guardado localmente en esta PC. Permite cruzar medianoche sin cortar programas nocturnos.
               </p>
             </div>
             <span className="text-[11px] font-mono text-emerald-400 shrink-0">
-              Nube PC ↔ Móvil
+              100% Local
             </span>
           </div>
 
@@ -395,8 +395,7 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
           </div>
 
           <div className="text-[11px] text-slate-500 pt-2 border-t border-white/[0.07]">
-            <strong className="text-slate-300">Sincronizado en la nube:</strong> cortes IN/OUT, reglas de logo, día de emisión, niveles por categoría y reglas de tráfico.{' '}
-            <strong className="text-slate-300">Solo esta PC:</strong> PIN de cabina, verificador de rutas en disco, papelera e historial local.
+            <strong className="text-slate-300">Guardado local en esta PC:</strong> cortes IN/OUT, reglas de logo, día de emisión, niveles por categoría, reglas de tráfico, PIN de cabina, verificador de rutas en disco, papelera e historial.
           </div>
         </section>
       )}

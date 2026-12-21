@@ -213,10 +213,35 @@ interface LocalWorkspaceSnapshot {
   vmixConfig: VmixConfig;
 }
 
+const LOCAL_ONLY_KEY = 'canalflow_local_only_mode_v1';
+
+function loadLocalOnlyMode(): boolean {
+  try {
+    const raw = localStorage.getItem(LOCAL_ONLY_KEY);
+    if (raw === 'false') return false;
+  } catch {
+    // Ignore
+  }
+  return true;
+}
+
+function saveLocalOnlyMode(localOnly: boolean): void {
+  try {
+    localStorage.setItem(LOCAL_ONLY_KEY, localOnly ? 'true' : 'false');
+  } catch {
+    // Ignore
+  }
+}
+
+function createEmptyVmixConfig(): VmixConfig {
+  const seed = createSeedWorkspaceData('local_operator');
+  return seed.vmixConfig;
+}
+
 function loadLocalSnapshot(): LocalWorkspaceSnapshot {
   const cachedVmix = loadLocalVmixConfigCache();
   const autoPrune = loadLocalBroadcastPrefs().autoPrunePastDays;
-  const todayKey = getDateKey(new Date());
+  const todayKey = getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour);
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (raw) {
@@ -241,23 +266,26 @@ function loadLocalSnapshot(): LocalWorkspaceSnapshot {
       }
     }
   } catch {
-    // Fallback to seed data
+    // Fallback to clean empty local workspace
   }
-  const seed = createSeedWorkspaceData('local_operator');
+  const baseVmix = createEmptyVmixConfig();
   return {
     stationName: 'Mi Canal TV · Señal Principal',
     mediaCategories: [...BASE_CATEGORY_NAMES],
-    ...seed,
-    scheduleDays: autoPrune
-      ? seed.scheduleDays.filter((d) => d.dateKey >= todayKey)
-      : seed.scheduleDays,
+    mediaItems: [],
+    seriesList: [],
+    playlists: [],
+    adPods: [],
+    dayTemplates: [],
+    scheduleDays: [],
     vmixConfig: cachedVmix
-      ? normalizeVmixConfig({ ...seed.vmixConfig, ...cachedVmix }, 'local_operator')
-      : seed.vmixConfig,
+      ? normalizeVmixConfig({ ...baseVmix, ...cachedVmix }, 'local_operator')
+      : baseVmix,
   };
 }
 
 export function useBroadcastStore() {
+  const [localOnlyMode, setLocalOnlyMode] = useState<boolean>(() => loadLocalOnlyMode());
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [loadingCloud, setLoadingCloud] = useState(false);
@@ -286,8 +314,8 @@ export function useBroadcastStore() {
   const cloudExistingScheduleIds = useRef<Set<string>>(new Set());
   const hasSeededCloud = useRef<boolean>(false);
 
-  const isCloudActive = Boolean(authReady && user && user.emailVerified);
-  const activeOwnerId = user?.uid || 'local_operator';
+  const isCloudActive = Boolean(!localOnlyMode && authReady && user && user.emailVerified);
+  const activeOwnerId = isCloudActive && user ? user.uid : 'local_operator';
 
   // Persist local snapshot whenever in local mode
   useEffect(() => {
@@ -630,6 +658,11 @@ export function useBroadcastStore() {
   }, []);
 
   useEffect(() => {
+    if (localOnlyMode) {
+      setAuthReady(true);
+      setLoadingCloud(false);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
@@ -638,17 +671,82 @@ export function useBroadcastStore() {
       }
     });
     return unsub;
-  }, [loadCloudWorkspace]);
+  }, [loadCloudWorkspace, localOnlyMode]);
 
   const reloadCloudWorkspace = useCallback(async () => {
-    if (!user || !user.emailVerified) return false;
+    if (localOnlyMode || !user || !user.emailVerified) return false;
     await loadCloudWorkspace(user.uid, user.displayName || 'Operador', true);
     return true;
-  }, [loadCloudWorkspace, user]);
+  }, [loadCloudWorkspace, localOnlyMode, user]);
+
+  const enableCloudMode = useCallback(() => {
+    saveLocalOnlyMode(false);
+    setLocalOnlyMode(false);
+    setSyncError(null);
+  }, []);
+
+  const disableCloudMode = useCallback(async () => {
+    saveLocalOnlyMode(true);
+    setLocalOnlyMode(true);
+    setSyncError(null);
+    setLoadingCloud(false);
+    cloudExistingScheduleIds.current.clear();
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore if already signed out
+    }
+    setUser(null);
+    const local = loadLocalSnapshot();
+    setStationName(local.stationName);
+    setMediaCategories(
+      Array.isArray(local.mediaCategories)
+        ? cleanCategories(local.mediaCategories)
+        : [...BASE_CATEGORY_NAMES]
+    );
+    setMediaItems(local.mediaItems);
+    setSeriesList(local.seriesList);
+    setPlaylists(local.playlists);
+    setAdPods(local.adPods);
+    setDayTemplates(local.dayTemplates);
+    setScheduleDays(local.scheduleDays);
+    setVmixConfig(local.vmixConfig);
+  }, []);
+
+  const resetLocalWorkspace = useCallback(async (): Promise<string[]> => {
+    const removedKeys = scheduleDays.map((d) => d.dateKey);
+    setMediaItems([]);
+    setSeriesList([]);
+    setPlaylists([]);
+    setAdPods([]);
+    setDayTemplates([]);
+    setScheduleDays([]);
+    setMediaCategories([...BASE_CATEGORY_NAMES]);
+    try {
+      const emptyPayload: LocalWorkspaceSnapshot = {
+        stationName,
+        mediaCategories: [...BASE_CATEGORY_NAMES],
+        mediaItems: [],
+        seriesList: [],
+        playlists: [],
+        adPods: [],
+        dayTemplates: [],
+        scheduleDays: [],
+        vmixConfig,
+      };
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(emptyPayload));
+    } catch {
+      // Ignore quota errors
+    }
+    appendActivityLog('Reinicio local', 'Espacio de trabajo vaciado para empezar desde cero', 'PC');
+    return removedKeys;
+  }, [scheduleDays, stationName, vmixConfig]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
       setSyncError(null);
+      saveLocalOnlyMode(false);
+      setLocalOnlyMode(false);
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.';
@@ -664,26 +762,8 @@ export function useBroadcastStore() {
   }, []);
 
   const signOutUser = useCallback(async () => {
-    try {
-      await signOut(auth);
-      const local = loadLocalSnapshot();
-      setStationName(local.stationName);
-      setMediaCategories(
-        Array.isArray(local.mediaCategories)
-          ? cleanCategories(local.mediaCategories)
-          : [...BASE_CATEGORY_NAMES]
-      );
-      setMediaItems(local.mediaItems);
-      setSeriesList(local.seriesList);
-      setPlaylists(local.playlists);
-      setAdPods(local.adPods);
-      setDayTemplates(local.dayTemplates);
-      setScheduleDays(local.scheduleDays);
-      setVmixConfig(local.vmixConfig);
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'Error al cerrar sesión.');
-    }
-  }, []);
+    await disableCloudMode();
+  }, [disableCloudMode]);
 
   const updateStationName = useCallback(
     async (newName: string) => {
@@ -2714,6 +2794,7 @@ export function useBroadcastStore() {
   return {
     user,
     authReady,
+    localOnlyMode,
     isCloudActive,
     loadingCloud,
     syncError,
@@ -2726,6 +2807,9 @@ export function useBroadcastStore() {
     dayTemplates,
     scheduleDays,
     vmixConfig,
+    enableCloudMode,
+    disableCloudMode,
+    resetLocalWorkspace,
     signInWithGoogle,
     signOutUser,
     updateStationName,
@@ -2755,7 +2839,7 @@ export function useBroadcastStore() {
     applyCatholicPreset,
     saveVmixConfig,
     syncOperationalPrefsToCloud: async (trafficConfigOverride?: Record<string, unknown>) => {
-      if (!isCloudActive || !user) return false;
+      if (localOnlyMode || !isCloudActive || !user) return false;
       try {
         const ref = doc(db, 'users', user.uid, 'workspacePrefs', 'default');
         const existingSnap = await getDoc(ref);

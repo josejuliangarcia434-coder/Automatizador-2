@@ -72,5 +72,3 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return true;
   }
 }
-
-void testFirestoreConnection();

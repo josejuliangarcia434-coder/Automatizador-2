@@ -29,11 +29,11 @@ const HEARTBEAT_INTERVAL_MS = 60_000;
 export function loadRemoteHostEnabled(): boolean {
   try {
     const raw = localStorage.getItem(REMOTE_HOST_PREF_KEY);
-    if (raw === 'false') return false;
+    if (raw === 'true') return true;
   } catch {
     // Ignore
   }
-  return true;
+  return false;
 }
 
 export function saveRemoteHostEnabled(enabled: boolean): void {

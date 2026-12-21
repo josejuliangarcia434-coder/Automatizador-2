@@ -25,6 +25,8 @@ interface RemoteSetupViewProps {
   recentLogs: RemoteHostLogEntry[];
   onPublishNow: () => void;
   onSignIn: () => void;
+  localOnlyMode?: boolean;
+  onDisableCloudMode?: () => void;
 }
 
 const REMOTE_URL_PREF_KEY = 'canalflow_remote_public_url_v1';
@@ -67,6 +69,8 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
   recentLogs,
   onPublishNow,
   onSignIn,
+  localOnlyMode = false,
+  onDisableCloudMode,
 }) => {
   const [copied, setCopied] = useState(false);
   const [remoteUrl, setRemoteUrl] = useState<string>(() => getDefaultRemoteUrl());
@@ -152,25 +156,44 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
         </label>
       </div>
 
+      {isCloudActive && onDisableCloudMode && (
+        <div className="bg-[#101218] border border-white/[0.07] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="text-slate-300">
+            Nube temporalmente activa para Control Móvil ({userEmail || userDisplayName || 'Cuenta Google'}).
+          </span>
+          <button
+            type="button"
+            onClick={onDisableCloudMode}
+            className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-slate-200 font-medium whitespace-nowrap shrink-0"
+          >
+            Volver a modo 100% local
+          </button>
+        </div>
+      )}
+
       {!isCloudActive && (
-        <div className="bg-[#111827] border border-amber-700/60 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-[#101218] border border-white/[0.08] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0 flex-1">
-            <Cloud className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <Cloud className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-white">
-                Conecta tu cuenta Google para enlazar esta cabina con el móvil
+                {localOnlyMode
+                  ? 'Modo 100% local activo (sin nube)'
+                  : 'Conecta tu cuenta Google para enlazar esta cabina con el móvil'}
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                El código QR ya está listo abajo, pero debes iniciar sesión con Google en esta PC y en tu celular (con la misma cuenta) para que viajen las órdenes sin abrir puertos.
+                {localOnlyMode
+                  ? 'Actualmente ningún dato se guarda ni se envía a la nube. El control remoto por internet desde el celular solo funciona si activas manualmente la sincronización con tu cuenta Google.'
+                  : 'El código QR ya está listo abajo, pero debes iniciar sesión con Google en esta PC y en tu celular (con la misma cuenta) para que viajen las órdenes sin abrir puertos.'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onSignIn}
-            className="px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors shrink-0"
+            className="px-4 py-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.12] text-slate-200 text-xs font-semibold transition-colors shrink-0 whitespace-nowrap"
           >
-            Conectar Cuenta Google
+            {localOnlyMode ? 'Activar nube solo para móvil' : 'Conectar Cuenta Google'}
           </button>
         </div>
       )}

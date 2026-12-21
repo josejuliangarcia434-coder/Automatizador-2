@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Cloud, KeyRound, LogIn, LogOut, Menu, Search, X } from 'lucide-react';
+import { Cloud, HardDrive, KeyRound, LogOut, Menu, Search, X } from 'lucide-react';
 import { AdsManagerView } from './components/AdsManagerView';
 import { AsRunLogView } from './components/AsRunLogView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
@@ -427,6 +427,12 @@ function BroadcastWorkspace() {
     return removedKeys;
   };
 
+  const handleResetLocalWorkspace = async () => {
+    const removedKeys = await store.resetLocalWorkspace();
+    engine.stopAndClearPlayoutIfDateInRange(removedKeys);
+    return removedKeys;
+  };
+
   const handleRestoreTrashEntry = async (entry: TrashEntry) => {
     switch (entry.kind) {
       case 'media': {
@@ -628,58 +634,50 @@ function BroadcastWorkspace() {
 
         {/* Main Viewport */}
         <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-7 space-y-5">
-          {/* Cloud Sync / Operator Bar */}
+          {/* Local-First / Optional Cloud Status Strip */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[#101218] border border-white/[0.07] rounded-lg text-xs">
             <div className="flex items-center gap-2.5 text-slate-300">
-              <Cloud
-                className={`w-4 h-4 shrink-0 ${
-                  store.isCloudActive ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              />
+              {store.isCloudActive ? (
+                <Cloud className="w-4 h-4 shrink-0 text-emerald-400" />
+              ) : (
+                <HardDrive className="w-4 h-4 shrink-0 text-emerald-400" />
+              )}
               {store.isCloudActive && store.user ? (
                 <span>
-                  Sincronizado en la nube · Operador:{' '}
+                  Nube activa solo para Control Móvil · Operador:{' '}
                   <strong className="text-white font-medium">
                     {store.user.displayName || 'Canal TV'}
                   </strong>
                 </span>
               ) : (
                 <span>
-                  Modo local activo · Inicia sesión con Google para respaldar parrillas, series y pautas en la nube
+                  Modo 100% Local activo · Tus datos se guardan solo en esta PC (nada se envía a la nube)
                 </span>
               )}
               {store.loadingCloud && (
                 <span className="text-amber-400 ml-2">Cargando datos...</span>
               )}
               {store.syncError && (
-                <span className="text-red-400 ml-2">{store.syncError}</span>
+                <span className="text-rose-400 ml-2">{store.syncError}</span>
               )}
               {bridgeWarning && (
                 <span className="text-amber-300 ml-2">Puente local: {bridgeWarning}</span>
               )}
             </div>
 
-            <div>
-              {store.isCloudActive ? (
-                <button
-                  type="button"
-                  onClick={() => void store.signOutUser()}
-                  className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white font-medium whitespace-nowrap"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Cerrar sesión
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void store.signInWithGoogle()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-md font-medium whitespace-nowrap"
-                >
-                  <LogIn className="w-3.5 h-3.5 text-amber-400" />
-                  Conectar Cuenta Google
-                </button>
-              )}
-            </div>
+            {store.isCloudActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleToggleRemoteHost(false);
+                  void store.disableCloudMode();
+                }}
+                className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white font-medium whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Volver a 100% Local
+              </button>
+            )}
           </div>
 
           {activeSection === 'master' && (
@@ -847,6 +845,7 @@ function BroadcastWorkspace() {
               onToggleAutoPrunePastDays={handleToggleAutoPrunePastDays}
               onPrunePastScheduleDays={store.prunePastScheduleDays}
               onDeleteAllScheduleDays={handleDeleteAllScheduleDays}
+              onResetLocalWorkspace={handleResetLocalWorkspace}
               onCleanWorkspaceReferences={store.cleanWorkspaceReferences}
               onDeleteMediaItemsBatch={store.deleteMediaItemsBatch}
               onDeletePlaylist={store.deletePlaylist}
@@ -881,6 +880,11 @@ function BroadcastWorkspace() {
               recentLogs={remoteHost.recentLogs}
               onPublishNow={() => void remoteHost.pushStatusNow()}
               onSignIn={() => void store.signInWithGoogle()}
+              localOnlyMode={store.localOnlyMode}
+              onDisableCloudMode={() => {
+                handleToggleRemoteHost(false);
+                void store.disableCloudMode();
+              }}
             />
           )}
         </main>

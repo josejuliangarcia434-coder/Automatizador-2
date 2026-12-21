@@ -40,6 +40,7 @@ interface CleanupAuditViewProps {
   onToggleAutoPrunePastDays: (enabled: boolean) => void;
   onPrunePastScheduleDays: (referenceTodayKey?: string) => Promise<string[]>;
   onDeleteAllScheduleDays?: () => Promise<string[]>;
+  onResetLocalWorkspace?: () => Promise<string[]>;
   onCleanWorkspaceReferences: () => Promise<{
     cleanedPlaylists: number;
     cleanedPods: number;
@@ -74,6 +75,7 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
   onToggleAutoPrunePastDays,
   onPrunePastScheduleDays,
   onDeleteAllScheduleDays,
+  onResetLocalWorkspace,
   onCleanWorkspaceReferences,
   onDeleteMediaItemsBatch,
   onDeletePlaylist,
@@ -91,6 +93,7 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
   const [confirmDeleteDuplicates, setConfirmDeleteDuplicates] = useState(false);
   const [confirmDeleteEmptyCats, setConfirmDeleteEmptyCats] = useState(false);
   const [confirmDeleteAllDays, setConfirmDeleteAllDays] = useState(false);
+  const [confirmResetAllLocal, setConfirmResetAllLocal] = useState(false);
   const [confirmDeletePlaylistId, setConfirmDeletePlaylistId] = useState<string | null>(null);
 
   const todayKey = getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour);
@@ -1132,6 +1135,57 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
           </div>
         )}
       </section>
+
+      {onResetLocalWorkspace && (
+        <section className="bg-[#101218] border border-rose-500/25 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-white">
+              Empezar desde cero (vaciar datos locales)
+            </h2>
+            <p className="text-xs text-slate-400">
+              Elimina todo el catálogo, series, playlists, publicidad, plantillas y parrillas guardadas en esta PC. Conserva tu configuración de vMix y el nombre del canal.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {confirmResetAllLocal && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmResetAllLocal(false)}
+                className="px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                Cancelar
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (!confirmResetAllLocal) {
+                  setConfirmResetAllLocal(true);
+                  return;
+                }
+                setConfirmResetAllLocal(false);
+                setBusy(true);
+                void onResetLocalWorkspace()
+                  .then(() => {
+                    setNotice('Espacio local reiniciado: todo está vacío y listo para empezar desde cero.');
+                    onWorkspaceMutated?.('Reinicio completo local');
+                  })
+                  .finally(() => setBusy(false));
+              }}
+              className={`px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                confirmResetAllLocal
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                  : 'bg-rose-950/45 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {confirmResetAllLocal ? 'Confirmar: vaciar todo' : 'Vaciar todo local'}
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 };
