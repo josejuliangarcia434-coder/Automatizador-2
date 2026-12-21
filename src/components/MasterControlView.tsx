@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Square,
   Terminal,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import {
@@ -80,6 +81,7 @@ interface MasterControlViewProps {
   onToggleLiveHold?: () => void;
   onConfirmPendingFixed?: () => void;
   onDismissPendingFixed?: () => void;
+  onDeleteDay?: (dateKey: string) => void;
 }
 
 interface PreflightIssue {
@@ -128,9 +130,11 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   onToggleLiveHold,
   onConfirmPendingFixed,
   onDismissPendingFixed,
+  onDeleteDay,
 }) => {
   const [selectedAdPodId, setSelectedAdPodId] = useState<string>(adPods[0]?.id || '');
   const [showLogs, setShowLogs] = useState(false);
+  const [confirmDeleteDayKey, setConfirmDeleteDayKey] = useState<string | null>(null);
   const [preflightBusy, setPreflightBusy] = useState(false);
   const [preflightReport, setPreflightReport] = useState<PreflightReport | null>(null);
 
@@ -272,18 +276,56 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             </div>
           </div>
           {scheduleDays.length > 0 && (
-            <select
-              value={activeDay?.dateKey || ''}
-              onChange={(e) => onSelectDateKey(e.target.value)}
-              aria-label="Seleccionar día de emisión"
-              className="bg-[#101218] border border-white/[0.1] text-slate-200 text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-amber-500"
-            >
-              {scheduleDays.slice(0, 31).map((d) => (
-                <option key={d.dateKey} value={d.dateKey}>
-                  {d.dateKey} ({d.blocks.length} bloques)
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <select
+                value={activeDay?.dateKey || ''}
+                onChange={(e) => {
+                  setConfirmDeleteDayKey(null);
+                  onSelectDateKey(e.target.value);
+                }}
+                aria-label="Seleccionar día de emisión"
+                className="bg-[#101218] border border-white/[0.1] text-slate-200 text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-amber-500"
+              >
+                {scheduleDays.map((d) => (
+                  <option key={d.dateKey} value={d.dateKey}>
+                    {d.dateKey} ({d.blocks.length} bloques)
+                  </option>
+                ))}
+              </select>
+              {activeDay && onDeleteDay && (
+                confirmDeleteDayKey === activeDay.dateKey ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteDay(activeDay.dateKey);
+                        setConfirmDeleteDayKey(null);
+                      }}
+                      className="px-2.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    >
+                      ¿Borrar día?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteDayKey(null)}
+                      className="px-2 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 text-xs whitespace-nowrap shrink-0"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteDayKey(activeDay.dateKey)}
+                    title={`Eliminar parrilla del ${activeDay.dateKey}`}
+                    aria-label={`Eliminar parrilla del ${activeDay.dateKey}`}
+                    className="p-2 rounded-lg bg-[#101218] hover:bg-rose-950/50 border border-white/[0.08] hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition-colors shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )
+              )}
+            </div>
           )}
         </div>
 

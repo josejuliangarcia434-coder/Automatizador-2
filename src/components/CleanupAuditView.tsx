@@ -23,8 +23,9 @@ import {
 } from '../types/broadcast';
 import { auditWorkspaceIntegrity } from '../utils/integrityAudit';
 import { getItemCategoryLabel } from '../utils/mediaCategories';
-import { formatDateSpanish, getDateKey, secondsToTimecode } from '../utils/timecode';
+import { formatDateSpanish, getBroadcastDateKey, secondsToTimecode } from '../utils/timecode';
 import { TrafficConfig } from '../utils/trafficConfig';
+import { loadV3Settings } from '../utils/v3WorkspacePrefs';
 
 interface CleanupAuditViewProps {
   mediaItems: MediaItem[];
@@ -38,6 +39,7 @@ interface CleanupAuditViewProps {
   autoPrunePastDays: boolean;
   onToggleAutoPrunePastDays: (enabled: boolean) => void;
   onPrunePastScheduleDays: (referenceTodayKey?: string) => Promise<string[]>;
+  onDeleteAllScheduleDays?: () => Promise<string[]>;
   onCleanWorkspaceReferences: () => Promise<{
     cleanedPlaylists: number;
     cleanedPods: number;
@@ -71,6 +73,7 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
   autoPrunePastDays,
   onToggleAutoPrunePastDays,
   onPrunePastScheduleDays,
+  onDeleteAllScheduleDays,
   onCleanWorkspaceReferences,
   onDeleteMediaItemsBatch,
   onDeletePlaylist,
@@ -87,9 +90,17 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
   const [confirmDeleteUnused, setConfirmDeleteUnused] = useState(false);
   const [confirmDeleteDuplicates, setConfirmDeleteDuplicates] = useState(false);
   const [confirmDeleteEmptyCats, setConfirmDeleteEmptyCats] = useState(false);
+  const [confirmDeleteAllDays, setConfirmDeleteAllDays] = useState(false);
   const [confirmDeletePlaylistId, setConfirmDeletePlaylistId] = useState<string | null>(null);
 
-  const todayKey = getDateKey(new Date());
+  const todayKey = getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour);
+  const activeOrFutureDays = useMemo(
+    () =>
+      scheduleDays
+        .filter((d) => d.dateKey >= todayKey)
+        .sort((a, b) => a.dateKey.localeCompare(b.dateKey)),
+    [scheduleDays, todayKey]
+  );
 
   const report = useMemo(
     () =>
@@ -203,6 +214,27 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
           : 'No hay parrillas de días pasados pendientes de eliminar.'
       );
       if (removed.length > 0) onWorkspaceMutated?.('Eliminar parrillas pasadas');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAllDays = async () => {
+    if (!onDeleteAllScheduleDays) return;
+    if (!confirmDeleteAllDays) {
+      setConfirmDeleteAllDays(true);
+      return;
+    }
+    setConfirmDeleteAllDays(false);
+    setBusy(true);
+    try {
+      const removed = await onDeleteAllScheduleDays();
+      setNotice(
+        removed.length > 0
+          ? `Se eliminaron todas las parrillas del calendario (${removed.length} día(s)).`
+          : 'No había parrillas para eliminar.'
+      );
+      if (removed.length > 0) onWorkspaceMutated?.('Vaciar todas las parrillas');
     } finally {
       setBusy(false);
     }
@@ -518,6 +550,61 @@ export const CleanupAuditView: React.FC<CleanupAuditViewProps> = ({
               <Trash2 className="w-3.5 h-3.5" />
               Eliminar {report.pastScheduleDays.length} día(s) pasado(s) ahora
             </button>
+          </div>
+        )}
+
+        {activeOrFutureDays.length > 0 && (
+          <div className="pt-4 border-t border-white/[0.07] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-semibold text-white">
+                  Parrillas vigentes o futuras en el calendario ({activeOrFutureDays.length})
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Estas fechas siguen guardadas (incluidas en la nube) y aparecen en Control Maestro aunque el catálogo esté vacío.
+                </p>
+              </div>
+              {onDeleteAllScheduleDays && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {confirmDeleteAllDays && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteAllDays(false)}
+                      className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeleteAllDays()}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                      confirmDeleteAllDays
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                        : 'bg-rose-950/45 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200'
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {confirmDeleteAllDays
+                      ? `Confirmar: borrar ${scheduleDays.length} día(s)`
+                      : `Vaciar todas las parrillas (${scheduleDays.length})`}
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto bg-[#090A0D] border border-white/[0.07] rounded-lg p-3">
+              {activeOrFutureDays.map((d) => (
+                <div
+                  key={d.dateKey}
+                  className="px-2.5 py-1.5 rounded-md bg-[#101218] border border-white/[0.07] text-[11px] font-mono text-slate-200"
+                >
+                  {d.dateKey}{' '}
+                  <span className="text-slate-500">({d.blocks.length} blq)</span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </section>

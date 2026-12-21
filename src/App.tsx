@@ -421,6 +421,12 @@ function BroadcastWorkspace() {
     return removedKeys;
   };
 
+  const handleDeleteAllScheduleDays = async () => {
+    const removedKeys = await store.deleteAllScheduleDays();
+    engine.stopAndClearPlayoutIfDateInRange(removedKeys);
+    return removedKeys;
+  };
+
   const handleRestoreTrashEntry = async (entry: TrashEntry) => {
     switch (entry.kind) {
       case 'media': {
@@ -709,6 +715,7 @@ function BroadcastWorkspace() {
               onToggleLiveHold={engine.toggleLiveHold}
               onConfirmPendingFixed={() => void engine.confirmPendingFixedBlock()}
               onDismissPendingFixed={engine.dismissPendingFixedBlock}
+              onDeleteDay={(dateKey) => void handleClearScheduleRange(dateKey, dateKey, true)}
             />
           )}
 
@@ -839,6 +846,7 @@ function BroadcastWorkspace() {
               autoPrunePastDays={autoPrunePastDays}
               onToggleAutoPrunePastDays={handleToggleAutoPrunePastDays}
               onPrunePastScheduleDays={store.prunePastScheduleDays}
+              onDeleteAllScheduleDays={handleDeleteAllScheduleDays}
               onCleanWorkspaceReferences={store.cleanWorkspaceReferences}
               onDeleteMediaItemsBatch={store.deleteMediaItemsBatch}
               onDeletePlaylist={store.deletePlaylist}

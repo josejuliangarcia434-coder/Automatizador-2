@@ -33,6 +33,7 @@ import {
   DEFAULT_MEDIA_CATEGORIES,
   MediaItem,
   Playlist,
+  ScheduleBlock,
   ScheduleDay,
   Series,
   VmixConfig,
@@ -1589,6 +1590,61 @@ export function useBroadcastStore() {
     [isCloudActive, scheduleDays, user]
   );
 
+  const deleteAllScheduleDays = useCallback(async (): Promise<string[]> => {
+    const localKeys = scheduleDays.map((d) => d.dateKey);
+    const allKeySet = new Set<string>(localKeys);
+
+    if (scheduleDays.length > 0) {
+      scheduleDays.slice(0, 14).forEach((d) => {
+        if (d.blocks.length > 0) {
+          pushTrashEntry('scheduleDay', d.dateKey, `Parrilla ${d.dateKey} (${d.blocks.length} blq)`, d);
+        }
+      });
+    }
+
+    setScheduleDays([]);
+
+    if (isCloudActive && user) {
+      let cloudKeys: string[] = [];
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'users', user.uid, 'scheduleDays'),
+            where('ownerId', '==', user.uid),
+            limit(500)
+          )
+        );
+        cloudKeys = snap.docs.map((d) => d.id);
+        cloudKeys.forEach((k) => allKeySet.add(k));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/scheduleDays`);
+      }
+
+      const toDelete = Array.from(allKeySet);
+      const chunkSize = 400;
+      for (let i = 0; i < toDelete.length; i += chunkSize) {
+        const slice = toDelete.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        slice.forEach((dateKey) => {
+          batch.delete(doc(db, 'users', user.uid, 'scheduleDays', dateKey));
+        });
+        try {
+          await batch.commit();
+          slice.forEach((dateKey) => cloudExistingScheduleIds.current.delete(dateKey));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/scheduleDays`);
+        }
+      }
+      cloudExistingScheduleIds.current.clear();
+    }
+
+    const removed = Array.from(allKeySet).sort();
+    if (removed.length > 0) {
+      appendActivityLog('Vaciar parrillas', `${removed.length} día(s) eliminado(s)`);
+    }
+    return removed;
+  }, [isCloudActive, scheduleDays, user]);
+
   const cleanWorkspaceReferences = useCallback(async (): Promise<{
     cleanedPlaylists: number;
     cleanedPods: number;
@@ -1701,13 +1757,14 @@ export function useBroadcastStore() {
           nextBreaks.length !== (b.adBreaks || []).length
         ) {
           changed = true;
-          return {
-            ...b,
-            mediaId: nextMediaId,
-            seriesId: nextSeriesId,
-            playlistId: nextPlaylistId,
-            adBreaks: nextBreaks,
-          };
+          const cleanedBlock: ScheduleBlock = { ...b, adBreaks: nextBreaks };
+          if (nextMediaId === undefined) delete cleanedBlock.mediaId;
+          else cleanedBlock.mediaId = nextMediaId;
+          if (nextSeriesId === undefined) delete cleanedBlock.seriesId;
+          else cleanedBlock.seriesId = nextSeriesId;
+          if (nextPlaylistId === undefined) delete cleanedBlock.playlistId;
+          else cleanedBlock.playlistId = nextPlaylistId;
+          return cleanedBlock;
         }
         return b;
       });
@@ -2691,6 +2748,7 @@ export function useBroadcastStore() {
     deleteDayTemplate,
     saveScheduleDay,
     deleteScheduleDaysRange,
+    deleteAllScheduleDays,
     prunePastScheduleDays,
     cleanWorkspaceReferences,
     saveGeneratedScheduleRange,
