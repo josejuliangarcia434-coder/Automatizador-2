@@ -36,7 +36,10 @@ export function parseEpisodeMetadata(filename: string, fallbackIdx: number): {
   title: string;
 } {
   const base = cleanTitleFromFilename(filename);
-  const sxe = base.match(/S(\d{1,2})\s*[EexX](\d{1,3})/i) || base.match(/T(\d{1,2})\s*E(\d{1,3})/i);
+  const sxe =
+    base.match(/\bS(\d{1,2})\s*[EexX](\d{1,4})\b/i) ||
+    base.match(/\bT(\d{1,2})\s*[EeCc](\d{1,4})\b/i) ||
+    base.match(/\b(\d{1,2})x(\d{1,4})\b/i);
   if (sxe) {
     return {
       season: Number(sxe[1]) || 1,
@@ -44,7 +47,18 @@ export function parseEpisodeMetadata(filename: string, fallbackIdx: number): {
       title: base.replace(sxe[0], '').replace(/^[\s\-·]+/, '').trim() || base,
     };
   }
-  const numOnly = base.match(/(?:cap|ep|episodio|#)?\s*(\d{1,3})/i);
+  const explicitEp = base.match(
+    /(?:cap[ií]tulo|cap|episodio|ep|parte|nro|no\.?|#)\s*\.?\s*(\d{1,4})/i
+  );
+  if (explicitEp) {
+    return {
+      season: 1,
+      episodeNumber: Number(explicitEp[1]) || fallbackIdx + 1,
+      title: base,
+    };
+  }
+  const cleanedNoRes = base.replace(/\b(?:2160|1080|720|480)p\b/gi, '').replace(/\b(19|20)\d{2}\b/g, '');
+  const numOnly = cleanedNoRes.match(/\b(\d{1,4})\b/);
   return {
     season: 1,
     episodeNumber: numOnly ? Number(numOnly[1]) || fallbackIdx + 1 : fallbackIdx + 1,

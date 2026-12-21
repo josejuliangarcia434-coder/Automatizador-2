@@ -105,7 +105,15 @@ export const MobileRemoteView: React.FC = () => {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.');
+      const msg = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'tu dominio';
+        setAuthError(
+          `Dominio no autorizado en Firebase (${host}). Agrégalo en Firebase Console → Authentication → Configuración → Dominios autorizados.`
+        );
+      } else {
+        setAuthError(msg);
+      }
     }
   };
 

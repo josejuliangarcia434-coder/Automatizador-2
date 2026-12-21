@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   Clapperboard,
   FolderOpen,
   Layers,
@@ -10,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Series, SeriesEpisode } from '../types/broadcast';
+import { sortSeriesEpisodes } from '../utils/seriesOrder';
 import {
   isElectronDesktop,
   parseEpisodeMetadata,
@@ -131,9 +133,9 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
     if (scanned.length === 0) return;
     const title = (catSeriesTitle.trim() || folderName || 'Colección en Serie').slice(0, 120);
     const sorted = [...scanned].sort((a, b) =>
-      a.title.localeCompare(b.title, undefined, { numeric: true })
+      a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })
     );
-    const episodes = formatCatalogedEpisodes(sorted, 0);
+    const episodes = sortSeriesEpisodes(formatCatalogedEpisodes(sorted, 0));
 
     const created: Series = {
       id: generateId('ser'),
@@ -250,10 +252,14 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
         vmixInputName: epInput.trim() || 'Serie_A',
       };
     });
+    const merged = sortSeriesEpisodes([...selectedSeries.episodes, ...newEps]).slice(
+      0,
+      MAX_SERIES_EPISODES
+    );
     await onSaveSeries(
       {
         ...selectedSeries,
-        episodes: [...selectedSeries.episodes, ...newEps].slice(0, MAX_SERIES_EPISODES),
+        episodes: merged,
       },
       false
     );
@@ -330,7 +336,10 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
     };
     const updated: Series = {
       ...selectedSeries,
-      episodes: [...selectedSeries.episodes, newEp].slice(0, MAX_SERIES_EPISODES),
+      episodes: sortSeriesEpisodes([...selectedSeries.episodes, newEp]).slice(
+        0,
+        MAX_SERIES_EPISODES
+      ),
     };
     await onSaveSeries(updated, false);
     setEpNumber((n) => n + 1);
@@ -704,6 +713,34 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
                 )}
                 {selectedSeries.episodes.length > 0 && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const curEp =
+                          selectedSeries.episodes[
+                            selectedSeries.nextEpisodeIndex % selectedSeries.episodes.length
+                          ];
+                        const sortedEps = sortSeriesEpisodes(selectedSeries.episodes);
+                        const preservedIdx = curEp
+                          ? Math.max(0, sortedEps.findIndex((e) => e.id === curEp.id))
+                          : 0;
+                        void onSaveSeries(
+                          {
+                            ...selectedSeries,
+                            episodes: sortedEps,
+                            nextEpisodeIndex: preservedIdx,
+                          },
+                          false
+                        );
+                        setCatalogFeedback(
+                          `Capítulos de "${selectedSeries.title}" ordenados en secuencia (T/E).`
+                        );
+                      }}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs rounded-lg flex items-center gap-1.5"
+                    >
+                      <ArrowUpDown className="w-3.5 h-3.5" />
+                      Ordenar (T/E)
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShowRecatalogBar((v) => !v)}

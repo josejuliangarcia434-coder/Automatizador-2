@@ -25,6 +25,7 @@ import {
   ScheduleDay,
   Series,
 } from '../types/broadcast';
+import { sortSeriesEpisodes } from '../utils/seriesOrder';
 import {
   addDaysToDateKey,
   computeBlockEndTimeWithAds,
@@ -309,8 +310,9 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
     } else if (newSourceKind === 'series') {
       const ser = seriesList.find((s) => s.id === newRefId);
       if (!ser || ser.episodes.length === 0) return;
-      const epIdx = ser.nextEpisodeIndex % ser.episodes.length;
-      const ep = ser.episodes[epIdx];
+      const orderedEps = sortSeriesEpisodes(ser.episodes);
+      const epIdx = ser.nextEpisodeIndex % orderedEps.length;
+      const ep = orderedEps[epIdx];
       newBlocks.push({
         id: generateId('blk'),
         startTime: startNorm,
@@ -327,6 +329,9 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
         allowAdInterrupt: true,
         adBreaks,
       });
+      if (onAdvanceSeriesEpisode) {
+        onAdvanceSeriesEpisode(ser.id, (epIdx + 1) % orderedEps.length);
+      }
     } else if (newSourceKind === 'playlist') {
       const pl = playlists.find((p) => p.id === newRefId);
       if (!pl || pl.mediaIds.length === 0) return;
@@ -491,8 +496,9 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
       }
     }
 
-    const epIdx = ser.nextEpisodeIndex % ser.episodes.length;
-    const ep = ser.episodes[epIdx];
+    const orderedEps = sortSeriesEpisodes(ser.episodes);
+    const epIdx = ser.nextEpisodeIndex % orderedEps.length;
+    const ep = orderedEps[epIdx];
     const newBlk: ScheduleBlock = {
       id: generateId('blk'),
       startTime: startTimeStr,
@@ -532,6 +538,9 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
       blocks: updatedBlocks,
       totalDurationSec: updatedBlocks.reduce((acc, b) => acc + b.durationSec, 0),
     });
+    if (onAdvanceSeriesEpisode) {
+      onAdvanceSeriesEpisode(ser.id, (epIdx + 1) % orderedEps.length);
+    }
     setAuditNotice(
       `Serie "${ser.title}" (T${ep.season}·E${String(ep.episodeNumber).padStart(2, '0')}) agregada a las ${startTimeStr}.`
     );
@@ -557,7 +566,8 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
     setPropBusy(true);
     try {
       const startNorm = normalizeHHMMSS(propStartTime);
-      let cursorIdx = ser.nextEpisodeIndex % ser.episodes.length;
+      const orderedEps = sortSeriesEpisodes(ser.episodes);
+      let cursorIdx = ser.nextEpisodeIndex % orderedEps.length;
       let scheduledCount = 0;
 
       for (let d = 0; d < propDaysCount; d++) {
@@ -574,8 +584,8 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
           continue;
         }
 
-        const epIdx = cursorIdx % ser.episodes.length;
-        const ep = ser.episodes[epIdx];
+        const epIdx = cursorIdx % orderedEps.length;
+        const ep = orderedEps[epIdx];
         cursorIdx += 1;
 
         const existingDay: ScheduleDay = scheduleDays.find((day) => day.dateKey === dk) || {
@@ -1505,9 +1515,10 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                 ) : (
                   <div className="flex gap-2.5 overflow-x-auto pb-1">
                     {filteredCatalogSeries.map((ser) => {
+                      const orderedEps = sortSeriesEpisodes(ser.episodes);
                       const nextIdx =
-                        ser.episodes.length > 0 ? ser.nextEpisodeIndex % ser.episodes.length : 0;
-                      const nextEp = ser.episodes[nextIdx];
+                        orderedEps.length > 0 ? ser.nextEpisodeIndex % orderedEps.length : 0;
+                      const nextEp = orderedEps[nextIdx];
                       const daysLabel =
                         ser.airDays && ser.airDays.length === 7
                           ? 'Diario'

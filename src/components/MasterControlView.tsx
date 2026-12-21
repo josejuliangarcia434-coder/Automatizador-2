@@ -13,6 +13,7 @@ import {
   Play,
   RotateCcw,
   ShieldAlert,
+  Square,
   Terminal,
   Zap,
 } from 'lucide-react';
@@ -57,6 +58,8 @@ interface MasterControlViewProps {
   commandLogs: VmixCommandLog[];
   autoStartWaiting?: boolean;
   onCancelAutoStart?: () => void;
+  onStartBroadcast?: () => void;
+  onStopBroadcast?: () => void;
   onTogglePlayPause: () => void;
   onTakeBlock: (block: ScheduleBlock) => void;
   onTriggerAdBreak: (podId: string) => void;
@@ -100,6 +103,8 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   commandLogs,
   autoStartWaiting,
   onCancelAutoStart,
+  onStartBroadcast,
+  onStopBroadcast,
   onTogglePlayPause,
   onTakeBlock,
   onTriggerAdBreak,
@@ -340,27 +345,61 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onTogglePlayPause}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 whitespace-nowrap ${
-              playout.isRunning
-                ? 'bg-red-600 hover:bg-red-500 text-white'
-                : 'bg-amber-600 hover:bg-amber-500 text-white'
-            }`}
-          >
-            {playout.isRunning ? (
-              <>
-                <Pause className="w-3.5 h-3.5" />
-                Pausar Emisión
-              </>
-            ) : (
-              <>
+          <div className="flex flex-wrap items-center gap-2">
+            {onStartBroadcast && (
+              <button
+                type="button"
+                onClick={onStartBroadcast}
+                disabled={playout.isRunning && !playout.emergencyActive}
+                title="Enviar el video al aire en vMix"
+                className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white"
+              >
                 <Play className="w-3.5 h-3.5" />
                 Iniciar Emisión
-              </>
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={onTogglePlayPause}
+              disabled={!playout.isRunning && !currentBlock && !playout.interruptedProgram}
+              title={
+                playout.isRunning
+                  ? 'Pausar el video en vMix sin eliminarlo del aire'
+                  : 'Reanudar el video en el tiempo exacto en el que va el playout'
+              }
+              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 ${
+                playout.isRunning
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                  : 'bg-sky-600 hover:bg-sky-500 text-white'
+              }`}
+            >
+              {playout.isRunning ? (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  Pausar Emisión
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  Reanudar
+                </>
+              )}
+            </button>
+
+            {onStopBroadcast && (
+              <button
+                type="button"
+                onClick={onStopBroadcast}
+                disabled={!playout.isRunning && !currentBlock && !playout.interruptedProgram}
+                title="Sacar el video del aire en vMix y detener la emisión"
+                className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap bg-red-600 hover:bg-red-500 disabled:opacity-45 text-white"
+              >
+                <Square className="w-3.5 h-3.5" />
+                Detener Emisión
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

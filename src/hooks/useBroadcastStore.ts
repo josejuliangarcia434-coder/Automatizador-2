@@ -450,7 +450,15 @@ export function useBroadcastStore() {
       setSyncError(null);
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.');
+      const msg = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'tu dominio';
+        setSyncError(
+          `Dominio no autorizado en Firebase (${host}). Agrégalo en Firebase Console → Authentication → Configuración → Dominios autorizados.`
+        );
+      } else {
+        setSyncError(msg);
+      }
     }
   }, []);
 

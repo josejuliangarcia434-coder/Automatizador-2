@@ -21,6 +21,7 @@ import {
   timecodeToSeconds,
 } from './timecode';
 import { selectTrafficSpotsForBreak, TrafficConfig } from './trafficConfig';
+import { sortSeriesEpisodes } from './seriesOrder';
 
 export interface AutoGenerateParams {
   ownerId: string;
@@ -724,9 +725,10 @@ export function generateScheduleRange(
         } else if (slot.type === 'series') {
           const series = seriesMap.get(slot.refId);
           if (series && series.episodes.length > 0) {
+            const orderedEps = sortSeriesEpisodes(series.episodes);
             const cursor = seriesCursors[series.id] ?? 0;
-            const epIdx = cursor % series.episodes.length;
-            const ep = series.episodes[epIdx];
+            const epIdx = cursor % orderedEps.length;
+            const ep = orderedEps[epIdx];
             seriesCursors[series.id] = cursor + 1;
 
             const adBreaks = buildAdBreaks(

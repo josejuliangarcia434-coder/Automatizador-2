@@ -522,6 +522,8 @@ function BroadcastWorkspace() {
               commandLogs={engine.commandLogs}
               autoStartWaiting={engine.autoStartWaiting}
               onCancelAutoStart={engine.cancelAutoStartWaiting}
+              onStartBroadcast={() => void engine.startBroadcast()}
+              onStopBroadcast={() => void engine.stopBroadcast()}
               onTogglePlayPause={() => void engine.togglePlayPause()}
               onTakeBlock={(blk) => void engine.takeBlockOnAir(blk, 0)}
               onTriggerAdBreak={(podId) => void engine.triggerAdBreak(podId)}

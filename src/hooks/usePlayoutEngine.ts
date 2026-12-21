@@ -259,6 +259,7 @@ export function usePlayoutEngine({
   const eofTriggeredBlockRef = useRef<string | null>(null);
   const autoBootFiredRef = useRef(false);
   const manualPauseRef = useRef(false);
+  const stoppedOffAirRef = useRef(false);
   const pollInFlightRef = useRef(false);
   const pollBackoffSkipRef = useRef(0);
   const prevVmixConnectedRef = useRef<boolean>(vmixConfig.connectionMode === 'simulator');
@@ -644,6 +645,7 @@ export function usePlayoutEngine({
       ensureAutoFollow = false
     ) => {
       manualPauseRef.current = false;
+      stoppedOffAirRef.current = false;
       eofTriggeredBlockRef.current = null;
       preloadAttemptedBlockIdRef.current = null;
       const previousManagedKey = activeManagedKeyRef.current;
@@ -1416,24 +1418,155 @@ export function usePlayoutEngine({
     }
   }, [appendAsRun, appendLog, dispatchVmix, playout.interruptedProgram, vmixConfig]);
 
-  const togglePlayPause = useCallback(async () => {
-    if (!playout.isRunning && bgClockPrefs.enabled) {
+  const startBroadcast = useCallback(async () => {
+    manualPauseRef.current = false;
+    stoppedOffAirRef.current = false;
+
+    if (playout.interruptedProgram) {
+      const adInput =
+        playout.interruptedProgram.activeAdInputKey ||
+        activeAdManagedKeyRef.current ||
+        String(vmixConfig.adInputNumber || 4);
+      const adPosSec = Math.max(0, Math.floor(playout.interruptedProgram.currentAdElapsedSec || 0));
+      await dispatchVmix('SetPosition', { Input: adInput, Value: adPosSec * 1000 });
+      await dispatchVmix('Play', { Input: adInput });
+      const nowMs = Date.now();
+      setPlayout((prev) => ({
+        ...prev,
+        isRunning: true,
+        anchorTimestampMs: nowMs,
+        anchorElapsedSec: prev.elapsedSec,
+        interruptedProgram: prev.interruptedProgram
+          ? {
+              ...prev.interruptedProgram,
+              adAnchorTimestampMs: nowMs,
+              adAnchorElapsedSec: adPosSec,
+            }
+          : null,
+      }));
+      return;
+    }
+
+    if (bgClockPrefs.enabled) {
       const fresh = computeVirtualSchedule(new Date(), scheduleDays);
-      if (fresh.block && (!currentBlock || currentBlock.id !== fresh.block.id || playout.dateKey !== fresh.dateKey)) {
+      if (
+        fresh.block &&
+        (!currentBlock || currentBlock.id !== fresh.block.id || playout.dateKey !== fresh.dateKey)
+      ) {
         await syncToWallClockNow();
         return;
       }
     }
 
-    if (!currentBlock && activeDay?.blocks[0]) {
+    if (currentBlock) {
+      const startSec = currentBlock.sourceType === 'live' ? 0 : Math.max(0, Math.floor(playout.elapsedSec || 0));
+      await takeBlockOnAir(currentBlock, startSec, 'MANUAL');
+      return;
+    }
+
+    if (activeDay?.blocks[0]) {
       await takeBlockOnAir(activeDay.blocks[0], 0, 'MANUAL');
+    }
+  }, [
+    activeDay,
+    bgClockPrefs.enabled,
+    currentBlock,
+    dispatchVmix,
+    playout.dateKey,
+    playout.elapsedSec,
+    playout.interruptedProgram,
+    scheduleDays,
+    syncToWallClockNow,
+    takeBlockOnAir,
+    vmixConfig.adInputNumber,
+  ]);
+
+  const stopBroadcast = useCallback(async () => {
+    manualPauseRef.current = true;
+    stoppedOffAirRef.current = true;
+    if (pendingCleanupTimerRef.current) {
+      clearTimeout(pendingCleanupTimerRef.current);
+      pendingCleanupTimerRef.current = null;
+    }
+    preloadedBlockRef.current = null;
+    preloadAttemptedBlockIdRef.current = null;
+
+    const progKey = activeManagedKeyRef.current;
+    const adKey = activeAdManagedKeyRef.current || playout.interruptedProgram?.activeAdInputKey || null;
+    const fallbackTarget =
+      progKey || currentBlock?.liveInputRef || currentBlock?.vmixInputName || '';
+
+    // Hide overlay channel when stopping broadcast off air
+    if (playout.overlayActive) {
+      await setVmixOverlayState(vmixConfig, false);
+    }
+
+    // Pause active ad/program input first so audio stops instantly
+    if (adKey) {
+      await dispatchVmix('Pause', { Input: adKey });
+      await dispatchVmix('SetPosition', { Input: adKey, Value: 0 });
+    }
+    if (fallbackTarget) {
+      await dispatchVmix('Pause', { Input: fallbackTarget });
+      if (currentBlock?.sourceType !== 'live') {
+        await dispatchVmix('SetPosition', { Input: fallbackTarget, Value: 0 });
+      }
+    }
+
+    // Remove managed dynamic inputs from vMix so the video completely exits On-Air
+    if (activeAdManagedKeyRef.current) {
+      const remAd = await removeVmixInput(vmixConfig, activeAdManagedKeyRef.current);
+      appendLog('RemoveInput (Ad)', { Input: activeAdManagedKeyRef.current }, remAd.ok, remAd.detail);
+      activeAdManagedKeyRef.current = null;
+    }
+    if (progKey) {
+      const remProg = await removeVmixInput(vmixConfig, progKey);
+      appendLog('RemoveInput (PGM)', { Input: progKey }, remProg.ok, remProg.detail);
+      activeManagedKeyRef.current = null;
+    } else if (fallbackTarget) {
+      // Static/named input: send to Preview out if it isn't deleted
+      appendLog(
+        'Detener Emisión',
+        { Input: fallbackTarget },
+        true,
+        'Input fijo pausado y reiniciado en 00:00 (no eliminado).'
+      );
+    }
+
+    const nowMs = Date.now();
+    setPlayout((prev) => ({
+      ...prev,
+      isRunning: false,
+      overlayActive: false,
+      elapsedSec: 0,
+      anchorElapsedSec: 0,
+      anchorTimestampMs: nowMs,
+      interruptedProgram: null,
+      emergencyActive: false,
+      preloadedBlockId: null,
+      lastError: null,
+    }));
+  }, [
+    appendLog,
+    currentBlock,
+    dispatchVmix,
+    playout.interruptedProgram,
+    playout.overlayActive,
+    vmixConfig,
+  ]);
+
+  const togglePlayPause = useCallback(async () => {
+    // If currently stopped completely off air, resume via full take on air
+    if (!playout.isRunning && (stoppedOffAirRef.current || (!currentBlock && !playout.interruptedProgram))) {
+      await startBroadcast();
       return;
     }
 
     const nextRunning = !playout.isRunning;
     manualPauseRef.current = !nextRunning;
-    const targetInput = playout.interruptedProgram
-      ? playout.interruptedProgram.activeAdInputKey ||
+    const isAd = Boolean(playout.interruptedProgram);
+    const targetInput = isAd
+      ? playout.interruptedProgram!.activeAdInputKey ||
         activeAdManagedKeyRef.current ||
         String(vmixConfig.adInputNumber || 4)
       : activeManagedKeyRef.current ||
@@ -1441,9 +1574,24 @@ export function usePlayoutEngine({
         currentBlock?.vmixInputName ||
         '1';
 
-    await dispatchVmix(nextRunning ? 'Play' : 'Pause', { Input: targetInput });
-    const nowMs = Date.now();
+    if (nextRunning) {
+      // Resume at the EXACT timecode stored in playout without removing/reloading the video
+      const resumeSec = isAd
+        ? Math.max(0, Math.floor(playout.interruptedProgram!.currentAdElapsedSec || 0))
+        : Math.max(0, Math.floor(playout.elapsedSec || 0));
+      if (isAd || currentBlock?.sourceType !== 'live') {
+        await dispatchVmix('SetPosition', {
+          Input: targetInput,
+          Value: resumeSec * 1000,
+        });
+      }
+      await dispatchVmix('Play', { Input: targetInput });
+    } else {
+      // Pause ONLY in vMix — keeps the video loaded and on screen
+      await dispatchVmix('Pause', { Input: targetInput });
+    }
 
+    const nowMs = Date.now();
     setPlayout((prev) => ({
       ...prev,
       isRunning: nextRunning,
@@ -1459,16 +1607,12 @@ export function usePlayoutEngine({
         : null,
     }));
   }, [
-    activeDay,
-    bgClockPrefs.enabled,
     currentBlock,
     dispatchVmix,
-    playout.dateKey,
+    playout.elapsedSec,
     playout.interruptedProgram,
     playout.isRunning,
-    scheduleDays,
-    syncToWallClockNow,
-    takeBlockOnAir,
+    startBroadcast,
     vmixConfig.adInputNumber,
   ]);
 
@@ -1839,6 +1983,8 @@ export function usePlayoutEngine({
     triggerAdBreak,
     triggerEmergencySlate,
     resumeInterruptedProgram,
+    startBroadcast,
+    stopBroadcast,
     togglePlayPause,
     setActiveDateKey,
     stopAndClearPlayoutIfDateInRange,
