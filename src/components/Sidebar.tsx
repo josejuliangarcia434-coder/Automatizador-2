@@ -5,6 +5,7 @@ import {
   Check,
   Clapperboard,
   ClipboardCheck,
+  Eraser,
   Film,
   ListMusic,
   Lock,
@@ -43,6 +44,7 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ cl
   { id: 'playlists', label: 'Playlists por Horario', icon: ListMusic },
   { id: 'media', label: 'Catálogo Media', icon: Film },
   { id: 'asrun', label: 'Registro As-Run', icon: ClipboardCheck },
+  { id: 'cleanup', label: 'Limpieza y Remanentes', icon: Eraser },
   { id: 'remote', label: 'Control Móvil', icon: Smartphone },
 ];
 

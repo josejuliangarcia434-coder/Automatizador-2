@@ -76,6 +76,7 @@ export const AdsManagerView: React.FC<AdsManagerViewProps> = ({
   const [prerollOverlapSec, setPrerollOverlapSec] = useState(2);
   const [importingFolder, setImportingFolder] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [confirmDeletePodId, setConfirmDeletePodId] = useState<string | null>(null);
   const [refDateKey, setRefDateKey] = useState<string>(
     activeDateKey || scheduleDays[0]?.dateKey || todayKey
   );
@@ -159,9 +160,9 @@ export const AdsManagerView: React.FC<AdsManagerViewProps> = ({
   const handleEdit = (pod: AdPod) => {
     setEditingId(pod.id);
     setName(pod.name);
-    setIntroMediaId(pod.introMediaId);
-    setOutroMediaId(pod.outroMediaId);
-    setSpotIds(pod.spotIds);
+    setIntroMediaId(pod.introMediaId && mediaMap.has(pod.introMediaId) ? pod.introMediaId : '');
+    setOutroMediaId(pod.outroMediaId && mediaMap.has(pod.outroMediaId) ? pod.outroMediaId : '');
+    setSpotIds(pod.spotIds.filter((id) => mediaMap.has(id)));
     setPrerollOverlapSec(pod.prerollOverlapSec);
     setTab('pods');
   };
@@ -536,11 +537,24 @@ export const AdsManagerView: React.FC<AdsManagerViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void onDeleteAdPod(pod.id)}
+                        onClick={async () => {
+                          if (confirmDeletePodId !== pod.id) {
+                            setConfirmDeletePodId(pod.id);
+                            return;
+                          }
+                          setConfirmDeletePodId(null);
+                          if (editingId === pod.id) resetForm();
+                          await onDeleteAdPod(pod.id);
+                        }}
                         aria-label={`Eliminar ${pod.name}`}
-                        className="p-1.5 text-slate-500 hover:text-red-400"
+                        className={`px-2 py-1.5 rounded-lg text-xs inline-flex items-center gap-1 transition ${
+                          confirmDeletePodId === pod.id
+                            ? 'bg-red-600 text-white font-semibold'
+                            : 'text-slate-500 hover:text-red-400'
+                        }`}
                       >
                         <Trash2 className="w-4 h-4" />
+                        {confirmDeletePodId === pod.id ? '¿Confirmar?' : ''}
                       </button>
                     </div>
                   </div>

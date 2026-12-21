@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clapperboard,
   Clock,
+  Eraser,
   Film,
   ListMusic,
   Megaphone,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AdsManagerView } from './AdsManagerView';
 import { AutoSchedulerView } from './AutoSchedulerView';
+import { CleanupAuditView } from './CleanupAuditView';
 import { InstantDayModal } from './InstantDayModal';
 import { MediaLibraryView } from './MediaLibraryView';
 import { PlaylistsView } from './PlaylistsView';
@@ -59,6 +61,11 @@ import {
   TrafficConfig,
 } from '../utils/trafficConfig';
 
+import {
+  loadLocalBroadcastPrefs,
+  saveLocalBroadcastPrefs,
+} from '../utils/operatorPrefs';
+
 export type MobileStudioModule =
   | 'hub'
   | 'quick_rundown'
@@ -67,7 +74,8 @@ export type MobileStudioModule =
   | 'ads'
   | 'series'
   | 'playlists'
-  | 'media';
+  | 'media'
+  | 'cleanup';
 
 interface MobileStudioViewProps {
   mode: 'rundown' | 'studio';
@@ -92,6 +100,7 @@ const MODULE_TITLES: Record<MobileStudioModule, string> = {
   series: 'Series por Capítulos',
   playlists: 'Playlists por Horario',
   media: 'Catálogo Media',
+  cleanup: 'Limpieza y Remanentes',
 };
 
 function recalcTotalDuration(blocks: ScheduleBlock[]): number {
@@ -129,6 +138,9 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
 }) => {
   const store = useBroadcastStore();
   const [trafficConfig, setTrafficConfig] = useState<TrafficConfig>(() => loadTrafficConfig());
+  const [autoPrunePastDays, setAutoPrunePastDays] = useState<boolean>(
+    () => loadLocalBroadcastPrefs().autoPrunePastDays
+  );
   const [vmixModalOpen, setVmixModalOpen] = useState(false);
   const [instantDayOpen, setInstantDayOpen] = useState(false);
   const [instantDayTab, setInstantDayTab] = useState<'now' | 'calendar'>('calendar');
@@ -181,6 +193,12 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
   const handleSaveTrafficConfig = useCallback((next: TrafficConfig) => {
     setTrafficConfig(next);
     saveTrafficConfig(next);
+  }, []);
+
+  const handleToggleAutoPrunePastDays = useCallback((next: boolean) => {
+    setAutoPrunePastDays(next);
+    const cur = loadLocalBroadcastPrefs();
+    saveLocalBroadcastPrefs({ ...cur, autoPrunePastDays: next });
   }, []);
 
   // Wrapped store savers so EVERY edit from mobile pushes live to the PC cabin
@@ -266,8 +284,8 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
   );
 
   const wrappedDeletePlaylist = useCallback(
-    async (id: string) => {
-      await store.deletePlaylist(id);
+    async (id: string, options?: { deleteExclusiveMedia?: boolean }) => {
+      await store.deletePlaylist(id, options);
       void notifyPcWorkspaceChanged('Eliminar playlist');
     },
     [notifyPcWorkspaceChanged, store]
@@ -1140,6 +1158,13 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
         accent: 'text-rose-400',
       },
       {
+        id: 'cleanup',
+        title: 'Limpieza y Remanentes',
+        desc: 'Días pasados, referencias rotas, duplicados y archivos sin uso',
+        icon: Eraser,
+        accent: 'text-amber-400',
+      },
+      {
         id: 'vmix',
         title: 'Configurar vMix',
         desc: 'Conexión, transiciones, logo, emergencia y respaldos',
@@ -1430,8 +1455,8 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
               await store.addMediaCategory(name);
               void notifyPcWorkspaceChanged('Nueva categoría');
             }}
-            onDeleteCategory={async (name) => {
-              await store.deleteMediaCategory(name);
+            onDeleteCategory={async (name, options) => {
+              await store.deleteMediaCategory(name, options);
               void notifyPcWorkspaceChanged('Eliminar categoría');
             }}
             onSaveMedia={wrappedSaveMedia}
@@ -1449,6 +1474,35 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
               void notifyPcWorkspaceChanged('Actualizar videos diarios');
               return res;
             }}
+          />
+        )}
+
+        {effectiveView === 'cleanup' && (
+          <CleanupAuditView
+            mediaItems={store.mediaItems}
+            mediaCategories={store.mediaCategories}
+            seriesList={store.seriesList}
+            playlists={store.playlists}
+            adPods={store.adPods}
+            dayTemplates={store.dayTemplates}
+            scheduleDays={store.scheduleDays}
+            trafficConfig={trafficConfig}
+            autoPrunePastDays={autoPrunePastDays}
+            onToggleAutoPrunePastDays={handleToggleAutoPrunePastDays}
+            onPrunePastScheduleDays={store.prunePastScheduleDays}
+            onCleanWorkspaceReferences={store.cleanWorkspaceReferences}
+            onDeleteMediaItemsBatch={store.deleteMediaItemsBatch}
+            onDeletePlaylist={wrappedDeletePlaylist}
+            onDeleteCategory={async (name, options) => {
+              await store.deleteMediaCategory(name, options);
+              void notifyPcWorkspaceChanged('Eliminar categoría');
+            }}
+            onAddCategory={async (name) => {
+              await store.addMediaCategory(name);
+              void notifyPcWorkspaceChanged('Nueva categoría');
+            }}
+            onChangeTrafficConfig={handleSaveTrafficConfig}
+            onWorkspaceMutated={(label) => void notifyPcWorkspaceChanged(label, true)}
           />
         )}
       </div>

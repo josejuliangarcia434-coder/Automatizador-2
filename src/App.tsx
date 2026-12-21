@@ -3,6 +3,7 @@ import { Cloud, LogIn, LogOut, Menu, X } from 'lucide-react';
 import { AdsManagerView } from './components/AdsManagerView';
 import { AsRunLogView } from './components/AsRunLogView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
+import { CleanupAuditView } from './components/CleanupAuditView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstantDayModal } from './components/InstantDayModal';
 import { MasterControlView } from './components/MasterControlView';
@@ -51,9 +52,13 @@ function BroadcastWorkspace() {
   const [operatorLocked, setOperatorLocked] = useState<boolean>(
     () => loadLocalBroadcastPrefs().operatorModeLocked
   );
+  const [autoPrunePastDays, setAutoPrunePastDays] = useState<boolean>(
+    () => loadLocalBroadcastPrefs().autoPrunePastDays
+  );
   const [remoteHostEnabled, setRemoteHostEnabled] = useState<boolean>(loadRemoteHostEnabled);
   const [bridgeWarning, setBridgeWarning] = useState<string | null>(null);
   const dailyRefreshInFlightRef = useRef(false);
+  const lastPrunedDateKeyRef = useRef<string>('');
 
   const handleToggleRemoteHost = useCallback((next: boolean) => {
     setRemoteHostEnabled(next);
@@ -77,6 +82,12 @@ function BroadcastWorkspace() {
       return next;
     });
   }, [activeSection]);
+
+  const handleToggleAutoPrunePastDays = useCallback((next: boolean) => {
+    setAutoPrunePastDays(next);
+    const cur = loadLocalBroadcastPrefs();
+    saveLocalBroadcastPrefs({ ...cur, autoPrunePastDays: next });
+  }, []);
 
   useEffect(() => {
     const desktop = (
@@ -150,6 +161,16 @@ function BroadcastWorkspace() {
     },
     onDailyRefreshCheck: handleDailyRefreshCheck,
   });
+
+  const currentTodayKey = getDateKey(engine.now);
+  useEffect(() => {
+    if (!autoPrunePastDays || store.loadingCloud) return;
+    if (lastPrunedDateKeyRef.current === currentTodayKey) return;
+    const hasPastDays = store.scheduleDays.some((d) => d.dateKey < currentTodayKey);
+    if (!hasPastDays) return;
+    lastPrunedDateKeyRef.current = currentTodayKey;
+    void store.prunePastScheduleDays(currentTodayKey);
+  }, [autoPrunePastDays, currentTodayKey, store.loadingCloud, store.prunePastScheduleDays, store.scheduleDays]);
 
   const remoteSnapshot = useMemo(() => {
     const inter = engine.playout.interruptedProgram;
@@ -660,6 +681,28 @@ function BroadcastWorkspace() {
               mediaItems={store.mediaItems}
               trafficConfig={trafficConfig}
               onClearLogs={engine.clearAsRunLogs}
+            />
+          )}
+
+          {activeSection === 'cleanup' && (
+            <CleanupAuditView
+              mediaItems={store.mediaItems}
+              mediaCategories={store.mediaCategories}
+              seriesList={store.seriesList}
+              playlists={store.playlists}
+              adPods={store.adPods}
+              dayTemplates={store.dayTemplates}
+              scheduleDays={store.scheduleDays}
+              trafficConfig={trafficConfig}
+              autoPrunePastDays={autoPrunePastDays}
+              onToggleAutoPrunePastDays={handleToggleAutoPrunePastDays}
+              onPrunePastScheduleDays={store.prunePastScheduleDays}
+              onCleanWorkspaceReferences={store.cleanWorkspaceReferences}
+              onDeleteMediaItemsBatch={store.deleteMediaItemsBatch}
+              onDeletePlaylist={store.deletePlaylist}
+              onDeleteCategory={store.deleteMediaCategory}
+              onAddCategory={store.addMediaCategory}
+              onChangeTrafficConfig={handleSaveTrafficConfig}
             />
           )}
 

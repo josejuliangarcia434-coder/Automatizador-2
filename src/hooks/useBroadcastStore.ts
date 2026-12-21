@@ -40,6 +40,8 @@ import {
 import { generateScheduleRange } from '../utils/autoScheduler';
 import { buildCatholicSchedulePreset } from '../utils/catholicSchedulePreset';
 import { inspectAndMeasureDailyMedia } from '../utils/localMediaScanner';
+import { getItemCategoryLabel } from '../utils/mediaCategories';
+import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
 import { addDaysToDateKey, getDateKey, listDateKeysInRange, timecodeToSeconds } from '../utils/timecode';
 
 const LOCAL_STORAGE_KEY = 'canalflow_vmix_local_workspace_v1';
@@ -142,23 +144,46 @@ function formatFriendlySaveError(err: unknown): string {
   return raw;
 }
 
+function cleanCategories(raw: unknown): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(raw)) {
+    raw.forEach((v) => {
+      if (typeof v !== 'string') return;
+      const trimmed = v.trim().slice(0, 60);
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(trimmed);
+    });
+  }
+  return out.slice(0, 40);
+}
+
 function mergeCategories(custom?: unknown, items?: MediaItem[]): string[] {
-  const set = new Set<string>(BASE_CATEGORY_NAMES);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (val: string) => {
+    const trimmed = val.trim().slice(0, 60);
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(trimmed);
+  };
+  BASE_CATEGORY_NAMES.forEach(push);
   if (Array.isArray(custom)) {
     custom.forEach((v) => {
-      if (typeof v === 'string' && v.trim()) {
-        set.add(v.trim().slice(0, 60));
-      }
+      if (typeof v === 'string') push(v);
     });
   }
   if (Array.isArray(items)) {
     items.forEach((m) => {
-      if (m.categoryLabel && m.categoryLabel.trim()) {
-        set.add(m.categoryLabel.trim().slice(0, 60));
-      }
+      if (m.categoryLabel) push(m.categoryLabel);
     });
   }
-  return Array.from(set).slice(0, 40);
+  return out.slice(0, 40);
 }
 
 interface LocalWorkspaceSnapshot {
@@ -175,14 +200,24 @@ interface LocalWorkspaceSnapshot {
 
 function loadLocalSnapshot(): LocalWorkspaceSnapshot {
   const cachedVmix = loadLocalVmixConfigCache();
+  const autoPrune = loadLocalBroadcastPrefs().autoPrunePastDays;
+  const todayKey = getDateKey(new Date());
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as LocalWorkspaceSnapshot;
       if (parsed && Array.isArray(parsed.mediaItems) && parsed.vmixConfig) {
+        const scheduleDays = Array.isArray(parsed.scheduleDays)
+          ? autoPrune
+            ? parsed.scheduleDays.filter((d) => d.dateKey >= todayKey)
+            : parsed.scheduleDays
+          : [];
         return {
           ...parsed,
-          mediaCategories: mergeCategories(parsed.mediaCategories, parsed.mediaItems),
+          mediaCategories: Array.isArray(parsed.mediaCategories)
+            ? cleanCategories(parsed.mediaCategories)
+            : [...BASE_CATEGORY_NAMES],
+          scheduleDays,
           vmixConfig: normalizeVmixConfig(
             cachedVmix ? { ...parsed.vmixConfig, ...cachedVmix } : parsed.vmixConfig,
             parsed.vmixConfig.ownerId || 'local_operator'
@@ -196,8 +231,11 @@ function loadLocalSnapshot(): LocalWorkspaceSnapshot {
   const seed = createSeedWorkspaceData('local_operator');
   return {
     stationName: 'Mi Canal TV · Señal Principal',
-    mediaCategories: mergeCategories(BASE_CATEGORY_NAMES, seed.mediaItems),
+    mediaCategories: [...BASE_CATEGORY_NAMES],
     ...seed,
+    scheduleDays: autoPrune
+      ? seed.scheduleDays.filter((d) => d.dateKey >= todayKey)
+      : seed.scheduleDays,
     vmixConfig: cachedVmix
       ? normalizeVmixConfig({ ...seed.vmixConfig, ...cachedVmix }, 'local_operator')
       : seed.vmixConfig,
@@ -214,7 +252,9 @@ export function useBroadcastStore() {
 
   const [stationName, setStationName] = useState<string>(initialLocal.current.stationName);
   const [mediaCategories, setMediaCategories] = useState<string[]>(
-    mergeCategories(initialLocal.current.mediaCategories, initialLocal.current.mediaItems)
+    Array.isArray(initialLocal.current.mediaCategories)
+      ? cleanCategories(initialLocal.current.mediaCategories)
+      : [...BASE_CATEGORY_NAMES]
   );
   const [mediaItems, setMediaItems] = useState<MediaItem[]>(initialLocal.current.mediaItems);
   const [seriesList, setSeriesList] = useState<Series[]>(initialLocal.current.seriesList);
@@ -279,7 +319,7 @@ export function useBroadcastStore() {
         handleFirestoreError(err, OperationType.GET, `users/${uid}`);
       }
 
-      let cloudCustomCategories: string[] = BASE_CATEGORY_NAMES;
+      let cloudCustomCategories: string[] = [...BASE_CATEGORY_NAMES];
       if (!userSnap.exists()) {
         try {
           await setDoc(userDocRef, {
@@ -300,7 +340,7 @@ export function useBroadcastStore() {
           setStationName(String(data.stationName));
         }
         if (Array.isArray(data?.mediaCategories)) {
-          cloudCustomCategories = data.mediaCategories as string[];
+          cloudCustomCategories = cleanCategories(data.mediaCategories);
         }
       }
 
@@ -473,7 +513,7 @@ export function useBroadcastStore() {
           handleFirestoreError(err, OperationType.WRITE, `users/${uid}/seedBatch`);
         }
 
-        setMediaCategories(mergeCategories(cloudCustomCategories, seed.mediaItems));
+        setMediaCategories(cleanCategories(cloudCustomCategories));
         setMediaItems(seed.mediaItems);
         setSeriesList(seed.seriesList);
         setPlaylists(seed.playlists);
@@ -482,14 +522,37 @@ export function useBroadcastStore() {
         setScheduleDays(seed.scheduleDays);
         setVmixConfig(seed.vmixConfig);
       } else {
-        setMediaCategories(mergeCategories(cloudCustomCategories, cloudMedia));
+        setMediaCategories(cleanCategories(cloudCustomCategories));
         setMediaItems(cloudMedia);
         setSeriesList(cloudSeries);
         setPlaylists(cloudPlaylists);
         setAdPods(cloudPods);
         setDayTemplates(cloudTemplates);
-        cloudExistingScheduleIds.current = new Set(cloudDays.map((d) => d.dateKey));
-        setScheduleDays(cloudDays.sort((a, b) => a.dateKey.localeCompare(b.dateKey)));
+
+        const todayKey = getDateKey(new Date());
+        const autoPrune = loadLocalBroadcastPrefs().autoPrunePastDays;
+        let activeDays = cloudDays;
+        if (autoPrune) {
+          const pastDays = cloudDays.filter((d) => d.dateKey < todayKey);
+          if (pastDays.length > 0) {
+            activeDays = cloudDays.filter((d) => d.dateKey >= todayKey);
+            const chunkSize = 400;
+            for (let i = 0; i < pastDays.length; i += chunkSize) {
+              const slice = pastDays.slice(i, i + chunkSize);
+              const pruneBatch = writeBatch(db);
+              slice.forEach((d) => {
+                pruneBatch.delete(doc(db, 'users', uid, 'scheduleDays', d.dateKey));
+              });
+              try {
+                await pruneBatch.commit();
+              } catch (err) {
+                console.warn('No se pudieron auto-eliminar algunos días pasados:', err);
+              }
+            }
+          }
+        }
+        cloudExistingScheduleIds.current = new Set(activeDays.map((d) => d.dateKey));
+        setScheduleDays(activeDays.sort((a, b) => a.dateKey.localeCompare(b.dateKey)));
         if (cloudVmix) {
           setVmixConfig(cloudVmix);
         }
@@ -540,7 +603,11 @@ export function useBroadcastStore() {
       await signOut(auth);
       const local = loadLocalSnapshot();
       setStationName(local.stationName);
-      setMediaCategories(mergeCategories(local.mediaCategories, local.mediaItems));
+      setMediaCategories(
+        Array.isArray(local.mediaCategories)
+          ? cleanCategories(local.mediaCategories)
+          : [...BASE_CATEGORY_NAMES]
+      );
       setMediaItems(local.mediaItems);
       setSeriesList(local.seriesList);
       setPlaylists(local.playlists);
@@ -602,12 +669,170 @@ export function useBroadcastStore() {
     [mediaCategories, saveMediaCategoriesList]
   );
 
-  const deleteMediaCategory = useCallback(
-    async (categoryName: string) => {
-      const remaining = mediaCategories.filter((c) => c !== categoryName);
-      await saveMediaCategoriesList(remaining);
+  const cascadeRemoveMediaIds = useCallback(
+    async (idsToRemove: string[]) => {
+      if (idsToRemove.length === 0) return;
+      const deadSet = new Set(idsToRemove);
+
+      // Clean playlists
+      const nextPlaylists: Playlist[] = [];
+      const changedPlaylists: Playlist[] = [];
+      playlists.forEach((p) => {
+        const filtered = p.mediaIds.filter((id) => !deadSet.has(id));
+        if (filtered.length !== p.mediaIds.length) {
+          const upd = { ...p, mediaIds: filtered };
+          nextPlaylists.push(upd);
+          changedPlaylists.push(upd);
+        } else {
+          nextPlaylists.push(p);
+        }
+      });
+      if (changedPlaylists.length > 0) setPlaylists(nextPlaylists);
+
+      // Clean ad pods
+      const nextPods: AdPod[] = [];
+      const changedPods: AdPod[] = [];
+      adPods.forEach((pod) => {
+        const nextIntro = deadSet.has(pod.introMediaId) ? '' : pod.introMediaId;
+        const nextOutro = deadSet.has(pod.outroMediaId) ? '' : pod.outroMediaId;
+        const nextSpots = pod.spotIds.filter((id) => !deadSet.has(id));
+        if (
+          nextIntro !== pod.introMediaId ||
+          nextOutro !== pod.outroMediaId ||
+          nextSpots.length !== pod.spotIds.length
+        ) {
+          const upd = { ...pod, introMediaId: nextIntro, outroMediaId: nextOutro, spotIds: nextSpots };
+          nextPods.push(upd);
+          changedPods.push(upd);
+        } else {
+          nextPods.push(pod);
+        }
+      });
+      if (changedPods.length > 0) setAdPods(nextPods);
+
+      // Clean day templates
+      const nextTemplates: DayTemplate[] = [];
+      const changedTemplates: DayTemplate[] = [];
+      dayTemplates.forEach((tpl) => {
+        const filteredSlots = tpl.slots.filter(
+          (sl) => !(sl.type === 'fixed_media' && deadSet.has(sl.refId))
+        );
+        if (filteredSlots.length !== tpl.slots.length) {
+          const upd = { ...tpl, slots: filteredSlots };
+          nextTemplates.push(upd);
+          changedTemplates.push(upd);
+        } else {
+          nextTemplates.push(tpl);
+        }
+      });
+      if (changedTemplates.length > 0) setDayTemplates(nextTemplates);
+
+      if (isCloudActive && user && (changedPlaylists.length > 0 || changedPods.length > 0 || changedTemplates.length > 0)) {
+        const batch = writeBatch(db);
+        changedPlaylists.forEach((p) => {
+          batch.update(doc(db, 'users', user.uid, 'playlists', p.id), {
+            mediaIds: p.mediaIds,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        changedPods.forEach((pod) => {
+          batch.update(doc(db, 'users', user.uid, 'adPods', pod.id), {
+            introMediaId: pod.introMediaId,
+            outroMediaId: pod.outroMediaId,
+            spotIds: pod.spotIds,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        changedTemplates.forEach((tpl) => {
+          batch.update(doc(db, 'users', user.uid, 'dayTemplates', tpl.id), {
+            slots: tpl.slots,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        try {
+          await batch.commit();
+        } catch (err) {
+          console.warn('No se pudieron limpiar referencias de media eliminada:', err);
+        }
+      }
     },
-    [mediaCategories, saveMediaCategoriesList]
+    [adPods, dayTemplates, isCloudActive, playlists, user]
+  );
+
+  const deleteMediaItemsBatch = useCallback(
+    async (itemIds: string[]) => {
+      const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return 0;
+      const deadSet = new Set(uniqueIds);
+      setMediaItems((prev) => prev.filter((m) => !deadSet.has(m.id)));
+      if (isCloudActive && user) {
+        const chunkSize = 400;
+        for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+          const slice = uniqueIds.slice(i, i + chunkSize);
+          const batch = writeBatch(db);
+          slice.forEach((id) => {
+            batch.delete(doc(db, 'users', user.uid, 'mediaItems', id));
+          });
+          try {
+            await batch.commit();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/mediaItemsBatch`);
+          }
+        }
+      }
+      await cascadeRemoveMediaIds(uniqueIds);
+      return uniqueIds.length;
+    },
+    [cascadeRemoveMediaIds, isCloudActive, user]
+  );
+
+  const deleteMediaCategory = useCallback(
+    async (
+      categoryName: string,
+      options?: { mode?: 'reassign' | 'delete_items'; targetCategory?: string }
+    ) => {
+      const targetLower = categoryName.trim().toLowerCase();
+      const remainingCats = mediaCategories.filter((c) => c.trim().toLowerCase() !== targetLower);
+      const affectedItems = mediaItems.filter(
+        (m) => getItemCategoryLabel(m).trim().toLowerCase() === targetLower
+      );
+
+      await saveMediaCategoriesList(remainingCats);
+
+      if (affectedItems.length === 0) return;
+
+      const mode = options?.mode || 'reassign';
+      if (mode === 'delete_items') {
+        await deleteMediaItemsBatch(affectedItems.map((m) => m.id));
+        return;
+      }
+
+      const fallbackLabel = (options?.targetCategory || remainingCats[0] || '').trim().slice(0, 60);
+      const affectedIds = new Set(affectedItems.map((m) => m.id));
+      setMediaItems((prev) =>
+        prev.map((m) => (affectedIds.has(m.id) ? { ...m, categoryLabel: fallbackLabel } : m))
+      );
+
+      if (isCloudActive && user) {
+        const chunkSize = 400;
+        for (let i = 0; i < affectedItems.length; i += chunkSize) {
+          const slice = affectedItems.slice(i, i + chunkSize);
+          const batch = writeBatch(db);
+          slice.forEach((m) => {
+            batch.update(doc(db, 'users', user.uid, 'mediaItems', m.id), {
+              categoryLabel: fallbackLabel,
+              updatedAt: serverTimestamp(),
+            });
+          });
+          try {
+            await batch.commit();
+          } catch (err) {
+            console.warn('Error reasignando categoría de videos:', err);
+          }
+        }
+      }
+    },
+    [deleteMediaItemsBatch, isCloudActive, mediaCategories, mediaItems, saveMediaCategoriesList, user]
   );
 
   // Media CRUD
@@ -688,8 +913,9 @@ export function useBroadcastStore() {
           handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/mediaItems/${itemId}`);
         }
       }
+      await cascadeRemoveMediaIds([itemId]);
     },
-    [isCloudActive, user]
+    [cascadeRemoveMediaIds, isCloudActive, user]
   );
 
   // Series CRUD & Episode Pointer Advance
@@ -768,9 +994,31 @@ export function useBroadcastStore() {
   const deleteSeries = useCallback(
     async (seriesId: string) => {
       setSeriesList((prev) => prev.filter((s) => s.id !== seriesId));
+      const changedTemplates: DayTemplate[] = [];
+      setDayTemplates((prev) =>
+        prev.map((tpl) => {
+          const nextSlots = tpl.slots.filter((sl) => !(sl.type === 'series' && sl.refId === seriesId));
+          if (nextSlots.length !== tpl.slots.length) {
+            const upd = { ...tpl, slots: nextSlots };
+            changedTemplates.push(upd);
+            return upd;
+          }
+          return tpl;
+        })
+      );
       if (isCloudActive && user) {
         try {
           await deleteDoc(doc(db, 'users', user.uid, 'series', seriesId));
+          if (changedTemplates.length > 0) {
+            const batch = writeBatch(db);
+            changedTemplates.forEach((tpl) => {
+              batch.update(doc(db, 'users', user.uid, 'dayTemplates', tpl.id), {
+                slots: tpl.slots,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          }
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/series/${seriesId}`);
         }
@@ -837,11 +1085,41 @@ export function useBroadcastStore() {
   );
 
   const deletePlaylist = useCallback(
-    async (playlistId: string) => {
-      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+    async (playlistId: string, options?: { deleteExclusiveMedia?: boolean }) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      const otherPlaylists = playlists.filter((p) => p.id !== playlistId);
+      setPlaylists(otherPlaylists);
+
+      const changedTemplates: DayTemplate[] = [];
+      const nextTemplates = dayTemplates.map((tpl) => {
+        const nextAuto = tpl.autoFillPlaylistId === playlistId ? '' : tpl.autoFillPlaylistId;
+        const nextSlots = tpl.slots.filter(
+          (sl) =>
+            !((sl.type === 'playlist' || sl.type === 'playlist_rotate') && sl.refId === playlistId)
+        );
+        if (nextAuto !== tpl.autoFillPlaylistId || nextSlots.length !== tpl.slots.length) {
+          const upd = { ...tpl, autoFillPlaylistId: nextAuto, slots: nextSlots };
+          changedTemplates.push(upd);
+          return upd;
+        }
+        return tpl;
+      });
+      if (changedTemplates.length > 0) setDayTemplates(nextTemplates);
+
       if (isCloudActive && user) {
         try {
           await deleteDoc(doc(db, 'users', user.uid, 'playlists', playlistId));
+          if (changedTemplates.length > 0) {
+            const batch = writeBatch(db);
+            changedTemplates.forEach((tpl) => {
+              batch.update(doc(db, 'users', user.uid, 'dayTemplates', tpl.id), {
+                autoFillPlaylistId: tpl.autoFillPlaylistId,
+                slots: tpl.slots,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          }
         } catch (err) {
           handleFirestoreError(
             err,
@@ -850,8 +1128,35 @@ export function useBroadcastStore() {
           );
         }
       }
+
+      if (options?.deleteExclusiveMedia && target && target.mediaIds.length > 0) {
+        const stillReferenced = new Set<string>();
+        otherPlaylists.forEach((p) => p.mediaIds.forEach((id) => stillReferenced.add(id)));
+        adPods.forEach((pod) => {
+          if (pod.introMediaId) stillReferenced.add(pod.introMediaId);
+          if (pod.outroMediaId) stillReferenced.add(pod.outroMediaId);
+          pod.spotIds.forEach((id) => stillReferenced.add(id));
+        });
+        nextTemplates.forEach((tpl) =>
+          tpl.slots.forEach((sl) => {
+            if (sl.type === 'fixed_media' && sl.refId) stillReferenced.add(sl.refId);
+          })
+        );
+        const todayKey = getDateKey(new Date());
+        scheduleDays
+          .filter((d) => d.dateKey >= todayKey)
+          .forEach((d) =>
+            d.blocks.forEach((b) => {
+              if (b.mediaId) stillReferenced.add(b.mediaId);
+            })
+          );
+        const exclusiveIds = target.mediaIds.filter((id) => !stillReferenced.has(id));
+        if (exclusiveIds.length > 0) {
+          await deleteMediaItemsBatch(exclusiveIds);
+        }
+      }
     },
-    [isCloudActive, user]
+    [adPods, dayTemplates, deleteMediaItemsBatch, isCloudActive, playlists, scheduleDays, user]
   );
 
   // Ad Pods CRUD
@@ -908,9 +1213,71 @@ export function useBroadcastStore() {
   const deleteAdPod = useCallback(
     async (podId: string) => {
       setAdPods((prev) => prev.filter((a) => a.id !== podId));
+
+      const changedTemplates: DayTemplate[] = [];
+      setDayTemplates((prev) =>
+        prev.map((tpl) => {
+          let changed = false;
+          const nextSlots = tpl.slots.map((sl) => {
+            if (sl.adPodId === podId) {
+              changed = true;
+              return { ...sl, adPodId: '', adBreakIntervalMin: 0 };
+            }
+            return sl;
+          });
+          const nextWindows = (tpl.adWindows || []).filter((w) => w.adPodId !== podId);
+          if (nextWindows.length !== (tpl.adWindows || []).length) changed = true;
+          if (changed) {
+            const upd = { ...tpl, slots: nextSlots, adWindows: nextWindows };
+            changedTemplates.push(upd);
+            return upd;
+          }
+          return tpl;
+        })
+      );
+
+      const changedDays: ScheduleDay[] = [];
+      setScheduleDays((prev) =>
+        prev.map((day) => {
+          let dayChanged = false;
+          const nextBlocks = day.blocks.map((blk) => {
+            const filtered = (blk.adBreaks || []).filter((cue) => cue.adPodId !== podId);
+            if (filtered.length !== (blk.adBreaks || []).length) {
+              dayChanged = true;
+              return { ...blk, adBreaks: filtered };
+            }
+            return blk;
+          });
+          if (dayChanged) {
+            const upd = { ...day, blocks: nextBlocks };
+            changedDays.push(upd);
+            return upd;
+          }
+          return day;
+        })
+      );
+
       if (isCloudActive && user) {
         try {
           await deleteDoc(doc(db, 'users', user.uid, 'adPods', podId));
+          if (changedTemplates.length > 0 || changedDays.length > 0) {
+            const batch = writeBatch(db);
+            changedTemplates.forEach((tpl) => {
+              batch.update(doc(db, 'users', user.uid, 'dayTemplates', tpl.id), {
+                slots: tpl.slots,
+                adWindows: tpl.adWindows || [],
+                updatedAt: serverTimestamp(),
+              });
+            });
+            changedDays.forEach((day) => {
+              batch.update(doc(db, 'users', user.uid, 'scheduleDays', day.dateKey), {
+                blocks: day.blocks,
+                totalDurationSec: day.totalDurationSec,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          }
         } catch (err) {
           handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/adPods/${podId}`);
         }
@@ -1079,6 +1446,260 @@ export function useBroadcastStore() {
     },
     [isCloudActive, user]
   );
+
+  const prunePastScheduleDays = useCallback(
+    async (referenceTodayKey?: string): Promise<string[]> => {
+      const todayKey = referenceTodayKey || getDateKey(new Date());
+      const pastKeys = scheduleDays
+        .filter((d) => d.dateKey < todayKey)
+        .map((d) => d.dateKey);
+      if (pastKeys.length === 0) return [];
+      const keySet = new Set(pastKeys);
+
+      setScheduleDays((prev) => prev.filter((d) => !keySet.has(d.dateKey)));
+
+      if (isCloudActive && user) {
+        const toDelete = pastKeys.filter((k) => cloudExistingScheduleIds.current.has(k));
+        if (toDelete.length > 0) {
+          const chunkSize = 400;
+          for (let i = 0; i < toDelete.length; i += chunkSize) {
+            const slice = toDelete.slice(i, i + chunkSize);
+            const batch = writeBatch(db);
+            slice.forEach((dateKey) => {
+              batch.delete(doc(db, 'users', user.uid, 'scheduleDays', dateKey));
+            });
+            try {
+              await batch.commit();
+              slice.forEach((dateKey) => cloudExistingScheduleIds.current.delete(dateKey));
+            } catch (err) {
+              handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/scheduleDays`);
+            }
+          }
+        }
+      }
+
+      return pastKeys;
+    },
+    [isCloudActive, scheduleDays, user]
+  );
+
+  const cleanWorkspaceReferences = useCallback(async (): Promise<{
+    cleanedPlaylists: number;
+    cleanedPods: number;
+    cleanedTemplates: number;
+    cleanedDays: number;
+    fixedSeries: number;
+  }> => {
+    const mediaIds = new Set(mediaItems.map((m) => m.id));
+    const seriesIds = new Set(seriesList.map((s) => s.id));
+    const playlistIds = new Set(playlists.map((p) => p.id));
+    const podIds = new Set(adPods.map((p) => p.id));
+
+    const changedPlaylists: Playlist[] = [];
+    const nextPlaylists = playlists.map((pl) => {
+      const validIds = pl.mediaIds.filter((id) => mediaIds.has(id));
+      if (validIds.length !== pl.mediaIds.length) {
+        const upd = { ...pl, mediaIds: validIds };
+        changedPlaylists.push(upd);
+        return upd;
+      }
+      return pl;
+    });
+    if (changedPlaylists.length > 0) setPlaylists(nextPlaylists);
+
+    const changedPods: AdPod[] = [];
+    const nextPods = adPods.map((pod) => {
+      const nextIntro = pod.introMediaId && !mediaIds.has(pod.introMediaId) ? '' : pod.introMediaId;
+      const nextOutro = pod.outroMediaId && !mediaIds.has(pod.outroMediaId) ? '' : pod.outroMediaId;
+      const nextSpots = pod.spotIds.filter((id) => mediaIds.has(id));
+      if (
+        nextIntro !== pod.introMediaId ||
+        nextOutro !== pod.outroMediaId ||
+        nextSpots.length !== pod.spotIds.length
+      ) {
+        const upd = { ...pod, introMediaId: nextIntro, outroMediaId: nextOutro, spotIds: nextSpots };
+        changedPods.push(upd);
+        return upd;
+      }
+      return pod;
+    });
+    if (changedPods.length > 0) setAdPods(nextPods);
+
+    const changedTemplates: DayTemplate[] = [];
+    const nextTemplates = dayTemplates.map((tpl) => {
+      let changed = false;
+      const nextAuto =
+        tpl.autoFillPlaylistId && !playlistIds.has(tpl.autoFillPlaylistId)
+          ? ''
+          : tpl.autoFillPlaylistId;
+      if (nextAuto !== tpl.autoFillPlaylistId) changed = true;
+
+      const nextSlots = tpl.slots
+        .filter((sl) => {
+          if (sl.type === 'fixed_media' && sl.refId && !mediaIds.has(sl.refId)) {
+            changed = true;
+            return false;
+          }
+          if (sl.type === 'series' && sl.refId && !seriesIds.has(sl.refId)) {
+            changed = true;
+            return false;
+          }
+          if (
+            (sl.type === 'playlist' || sl.type === 'playlist_rotate') &&
+            sl.refId &&
+            !playlistIds.has(sl.refId)
+          ) {
+            changed = true;
+            return false;
+          }
+          return true;
+        })
+        .map((sl) => {
+          if (sl.adPodId && !podIds.has(sl.adPodId)) {
+            changed = true;
+            return { ...sl, adPodId: '', adBreakIntervalMin: 0 };
+          }
+          return sl;
+        });
+
+      const nextWindows = (tpl.adWindows || []).filter((w) => {
+        if (w.adPodId && !podIds.has(w.adPodId)) {
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+
+      if (changed) {
+        const upd = { ...tpl, autoFillPlaylistId: nextAuto, slots: nextSlots, adWindows: nextWindows };
+        changedTemplates.push(upd);
+        return upd;
+      }
+      return tpl;
+    });
+    if (changedTemplates.length > 0) setDayTemplates(nextTemplates);
+
+    const changedDays: ScheduleDay[] = [];
+    const nextDays = scheduleDays.map((day) => {
+      let changed = false;
+      const nextBlocks = day.blocks.map((b) => {
+        const nextMediaId = b.mediaId && !mediaIds.has(b.mediaId) ? undefined : b.mediaId;
+        const nextSeriesId = b.seriesId && !seriesIds.has(b.seriesId) ? undefined : b.seriesId;
+        const nextPlaylistId =
+          b.playlistId && !playlistIds.has(b.playlistId) ? undefined : b.playlistId;
+        const nextBreaks = (b.adBreaks || []).filter((c) => !c.adPodId || podIds.has(c.adPodId));
+        if (
+          nextMediaId !== b.mediaId ||
+          nextSeriesId !== b.seriesId ||
+          nextPlaylistId !== b.playlistId ||
+          nextBreaks.length !== (b.adBreaks || []).length
+        ) {
+          changed = true;
+          return {
+            ...b,
+            mediaId: nextMediaId,
+            seriesId: nextSeriesId,
+            playlistId: nextPlaylistId,
+            adBreaks: nextBreaks,
+          };
+        }
+        return b;
+      });
+      if (changed) {
+        const upd = { ...day, blocks: nextBlocks };
+        changedDays.push(upd);
+        return upd;
+      }
+      return day;
+    });
+    if (changedDays.length > 0) setScheduleDays(nextDays);
+
+    const changedSeries: Series[] = [];
+    const nextSeries = seriesList.map((s) => {
+      if (s.episodes.length > 0 && s.nextEpisodeIndex >= s.episodes.length) {
+        const upd = { ...s, nextEpisodeIndex: 0 };
+        changedSeries.push(upd);
+        return upd;
+      }
+      return s;
+    });
+    if (changedSeries.length > 0) setSeriesList(nextSeries);
+
+    if (
+      isCloudActive &&
+      user &&
+      (changedPlaylists.length > 0 ||
+        changedPods.length > 0 ||
+        changedTemplates.length > 0 ||
+        changedDays.length > 0 ||
+        changedSeries.length > 0)
+    ) {
+      const ops: { ref: ReturnType<typeof doc>; data: Record<string, unknown> }[] = [];
+      changedPlaylists.forEach((p) =>
+        ops.push({
+          ref: doc(db, 'users', user.uid, 'playlists', p.id),
+          data: { mediaIds: p.mediaIds, updatedAt: serverTimestamp() },
+        })
+      );
+      changedPods.forEach((pod) =>
+        ops.push({
+          ref: doc(db, 'users', user.uid, 'adPods', pod.id),
+          data: {
+            introMediaId: pod.introMediaId,
+            outroMediaId: pod.outroMediaId,
+            spotIds: pod.spotIds,
+            updatedAt: serverTimestamp(),
+          },
+        })
+      );
+      changedTemplates.forEach((tpl) =>
+        ops.push({
+          ref: doc(db, 'users', user.uid, 'dayTemplates', tpl.id),
+          data: {
+            autoFillPlaylistId: tpl.autoFillPlaylistId,
+            slots: tpl.slots,
+            adWindows: tpl.adWindows || [],
+            updatedAt: serverTimestamp(),
+          },
+        })
+      );
+      changedDays.forEach((day) =>
+        ops.push({
+          ref: doc(db, 'users', user.uid, 'scheduleDays', day.dateKey),
+          data: {
+            blocks: day.blocks,
+            totalDurationSec: day.totalDurationSec,
+            updatedAt: serverTimestamp(),
+          },
+        })
+      );
+      changedSeries.forEach((s) =>
+        ops.push({
+          ref: doc(db, 'users', user.uid, 'series', s.id),
+          data: { nextEpisodeIndex: s.nextEpisodeIndex, updatedAt: serverTimestamp() },
+        })
+      );
+
+      const chunkSize = 350;
+      for (let i = 0; i < ops.length; i += chunkSize) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + chunkSize).forEach((op) => batch.update(op.ref, op.data));
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/cleanupRemnants`);
+        }
+      }
+    }
+
+    return {
+      cleanedPlaylists: changedPlaylists.length,
+      cleanedPods: changedPods.length,
+      cleanedTemplates: changedTemplates.length,
+      cleanedDays: changedDays.length,
+      fixedSeries: changedSeries.length,
+    };
+  }, [adPods, dayTemplates, isCloudActive, mediaItems, playlists, scheduleDays, seriesList, user]);
 
   const saveGeneratedScheduleRange = useCallback(
     async (days: ScheduleDay[], updatedCursors?: Record<string, number>) => {
@@ -1411,6 +2032,17 @@ export function useBroadcastStore() {
       if (brandNew.length > 0) {
         setMediaItems((prev) => [...brandNew, ...prev]);
 
+        // Also register any new categoryLabels introduced by the batch import
+        const newLabels = brandNew
+          .map((item) => (item.categoryLabel || '').trim())
+          .filter(
+            (lbl) =>
+              lbl && !mediaCategories.some((c) => c.trim().toLowerCase() === lbl.toLowerCase())
+          );
+        if (newLabels.length > 0) {
+          void saveMediaCategoriesList([...mediaCategories, ...newLabels]);
+        }
+
         if (isCloudActive && user) {
           const chunkSize = 400;
           for (let i = 0; i < brandNew.length; i += chunkSize) {
@@ -1443,7 +2075,7 @@ export function useBroadcastStore() {
 
       return resolvedAll;
     },
-    [activeOwnerId, isCloudActive, mediaItems, user]
+    [activeOwnerId, isCloudActive, mediaCategories, mediaItems, saveMediaCategoriesList, user]
   );
 
   const exportWorkspaceBackup = useCallback((): string => {
@@ -1500,19 +2132,19 @@ export function useBroadcastStore() {
           return { ok: false, message: 'El archivo no tiene el formato de respaldo CanalFlow válido.' };
         }
         const nextStation = (parsed.stationName || stationName).trim().slice(0, 80);
-        const nextCategories = mergeCategories(parsed.mediaCategories, parsed.mediaItems);
+        const nextCategories = Array.isArray(parsed.mediaCategories)
+          ? cleanCategories(parsed.mediaCategories)
+          : cleanCategories(parsed.mediaItems.map((m) => m.categoryLabel || ''));
         const nextMedia = parsed.mediaItems;
         const nextSeries = Array.isArray(parsed.seriesList) ? parsed.seriesList : [];
         const nextPlaylists = Array.isArray(parsed.playlists) ? parsed.playlists : [];
         const nextPods = Array.isArray(parsed.adPods) ? parsed.adPods : [];
         const nextTemplates = Array.isArray(parsed.dayTemplates) ? parsed.dayTemplates : [];
         const nextDays = Array.isArray(parsed.scheduleDays) ? parsed.scheduleDays : [];
-        const nextVmix: VmixConfig = {
-          ...vmixConfig,
-          ...parsed.vmixConfig,
-          id: 'default',
-          ownerId: activeOwnerId,
-        };
+        const nextVmix: VmixConfig = normalizeVmixConfig(
+          { ...vmixConfig, ...(parsed.vmixConfig || {}) },
+          activeOwnerId
+        );
 
         if (parsed.localPrefs && typeof parsed.localPrefs === 'object') {
           try {
@@ -1934,6 +2566,7 @@ export function useBroadcastStore() {
     saveMediaItem,
     saveMediaItemsBatch,
     deleteMediaItem,
+    deleteMediaItemsBatch,
     replaceDailyMediaAndSync,
     refreshDailyMediaAndSync,
     saveSeries,
@@ -1947,6 +2580,8 @@ export function useBroadcastStore() {
     deleteDayTemplate,
     saveScheduleDay,
     deleteScheduleDaysRange,
+    prunePastScheduleDays,
+    cleanWorkspaceReferences,
     saveGeneratedScheduleRange,
     applyCatholicPreset,
     saveVmixConfig,

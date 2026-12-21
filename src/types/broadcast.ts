@@ -332,6 +332,7 @@ export type AppSection =
   | 'playlists'
   | 'media'
   | 'asrun'
+  | 'cleanup'
   | 'remote';
 
 

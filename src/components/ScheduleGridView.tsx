@@ -168,6 +168,25 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
     return mediaItems.filter((m) => getItemCategoryLabel(m) === newMediaCatFilter);
   }, [mediaItems, newMediaCatFilter]);
 
+  useEffect(() => {
+    if (newSourceKind === 'media' && !filteredLooseMedia.some((m) => m.id === newRefId)) {
+      setNewRefId(filteredLooseMedia[0]?.id || '');
+    } else if (newSourceKind === 'series' && !seriesList.some((s) => s.id === newRefId)) {
+      setNewRefId(seriesList[0]?.id || '');
+    } else if (newSourceKind === 'playlist' && !playlists.some((p) => p.id === newRefId)) {
+      setNewRefId(playlists[0]?.id || '');
+    }
+  }, [filteredLooseMedia, newRefId, newSourceKind, playlists, seriesList]);
+
+  useEffect(() => {
+    if (newAdPodId && !adPods.some((p) => p.id === newAdPodId)) {
+      setNewAdPodId(adPods[0]?.id || '');
+    }
+    if (propAdPodId && !adPods.some((p) => p.id === propAdPodId)) {
+      setPropAdPodId(adPods[0]?.id || '');
+    }
+  }, [adPods, newAdPodId, propAdPodId]);
+
   const filteredCatalogMedia = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
     return mediaItems.filter((m) => {

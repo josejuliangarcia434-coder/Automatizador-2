@@ -15,7 +15,10 @@ interface PlaylistsViewProps {
   mediaCategories: string[];
   ownerId: string;
   onSavePlaylist: (pl: Playlist, isNew: boolean) => Promise<void>;
-  onDeletePlaylist: (id: string) => Promise<void>;
+  onDeletePlaylist: (
+    id: string,
+    options?: { deleteExclusiveMedia?: boolean }
+  ) => Promise<void>;
   onImportFolderMedia: (items: MediaItem[]) => Promise<MediaItem[]>;
 }
 
@@ -42,10 +45,17 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
     mediaCategories[0] || 'Música'
   );
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const inDesktop = isElectronDesktop();
 
-  const mediaMap = new Map(mediaItems.map((m) => [m.id, m]));
+  const mediaMap = useMemo(() => new Map(mediaItems.map((m) => [m.id, m])), [mediaItems]);
+  const allCategoryOptions = useMemo(() => {
+    const set = new Set<string>(mediaCategories);
+    mediaItems.forEach((m) => set.add(getItemCategoryLabel(m)));
+    return Array.from(set);
+  }, [mediaCategories, mediaItems]);
+
   const filteredChecklistItems = useMemo(() => {
     if (checklistCategory === 'all') return mediaItems;
     return mediaItems.filter((m) => getItemCategoryLabel(m) === checklistCategory);
@@ -70,7 +80,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
     setTargetSlotStart(pl.targetSlotStart);
     setTargetSlotEnd(pl.targetSlotEnd);
     setIsFillerOnly(Boolean(pl.isFillerOnly));
-    setMediaIds(pl.mediaIds);
+    setMediaIds(pl.mediaIds.filter((id) => mediaMap.has(id)));
   };
 
   const handleToggleItem = (id: string) => {
@@ -325,7 +335,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                   className="bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
                 >
                   <option value="all">Todas ({mediaItems.length})</option>
-                  {mediaCategories.map((cat) => (
+                  {allCategoryOptions.map((cat) => (
                     <option key={cat} value={cat}>
                       {cat}
                     </option>
@@ -393,10 +403,19 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
 
         <div className="lg:col-span-7 space-y-4">
           {playlists.map((pl) => {
-            const totalDuration = pl.mediaIds.reduce(
-              (acc, id) => acc + (mediaMap.get(id)?.durationSec || 0),
-              0
-            );
+            const validMedia = pl.mediaIds
+              .map((id) => mediaMap.get(id))
+              .filter((m): m is MediaItem => Boolean(m));
+            const ghostCount = pl.mediaIds.length - validMedia.length;
+            const totalDuration = validMedia.reduce((acc, m) => acc + m.durationSec, 0);
+            const otherUsedIds = new Set<string>();
+            playlists.forEach((other) => {
+              if (other.id === pl.id) return;
+              other.mediaIds.forEach((id) => otherUsedIds.add(id));
+            });
+            const exclusiveCount = validMedia.filter((m) => !otherUsedIds.has(m.id)).length;
+            const isConfirmingDel = confirmDeleteId === pl.id;
+
             return (
               <div
                 key={pl.id}
@@ -414,12 +433,17 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                           Solo Relleno
                         </span>
                       )}
+                      {ghostCount > 0 && (
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-red-950/60 border border-red-700/60 text-red-300">
+                          {ghostCount} remanente{ghostCount === 1 ? '' : 's'} borrado{ghostCount === 1 ? '' : 's'}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-400 mt-1 font-mono tabular-nums">
                       Franja {pl.targetSlotStart} – {pl.targetSlotEnd} ·{' '}
                       {pl.mode === 'shuffle' ? 'Aleatorio' : 'Secuencial'} ·{' '}
                       {pl.cutMode === 'hard_cut' ? 'Corte exacto' : 'Terminar clip'} ·{' '}
-                      {formatDurationCompact(totalDuration)}
+                      {validMedia.length} ítems · {formatDurationCompact(totalDuration)}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -432,7 +456,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void onDeletePlaylist(pl.id)}
+                      onClick={() => setConfirmDeleteId(isConfirmingDel ? null : pl.id)}
                       aria-label={`Eliminar ${pl.name}`}
                       className="p-1.5 text-slate-500 hover:text-red-400"
                     >
@@ -441,16 +465,59 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                   </div>
                 </div>
 
+                {isConfirmingDel && (
+                  <div className="bg-red-950/30 border border-red-700/60 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-red-200">
+                      ¿Eliminar <strong>{pl.name}</strong>?
+                      {exclusiveCount > 0 && ` Tiene ${exclusiveCount} video(s) que no están en otra playlist.`}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setConfirmDeleteId(null);
+                          if (editingId === pl.id) resetForm();
+                          await onDeletePlaylist(pl.id, { deleteExclusiveMedia: false });
+                          setImportMsg(`Playlist "${pl.name}" eliminada (los archivos se conservan en Catálogo Media).`);
+                        }}
+                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium"
+                      >
+                        Solo playlist
+                      </button>
+                      {exclusiveCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setConfirmDeleteId(null);
+                            if (editingId === pl.id) resetForm();
+                            await onDeletePlaylist(pl.id, { deleteExclusiveMedia: true });
+                            setImportMsg(`Playlist "${pl.name}" y ${exclusiveCount} archivos exclusivos eliminados.`);
+                          }}
+                          className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-lg font-semibold"
+                        >
+                          Playlist + {exclusiveCount} videos
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2.5 py-1.5 text-slate-300 hover:text-white"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="pt-2 border-t border-slate-800/80 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
-                  {pl.mediaIds.map((id, idx) => {
-                    const m = mediaMap.get(id);
-                    if (!m) return null;
-                    return (
-                      <span key={`${id}_${idx}`}>
-                        {idx + 1}. {m.title}
-                      </span>
-                    );
-                  })}
+                  {validMedia.map((m, idx) => (
+                    <span key={`${m.id}_${idx}`}>
+                      {idx + 1}. {m.title}
+                    </span>
+                  ))}
+                  {validMedia.length === 0 && (
+                    <span className="text-slate-500 italic">Sin videos vigentes.</span>
+                  )}
                 </div>
               </div>
             );

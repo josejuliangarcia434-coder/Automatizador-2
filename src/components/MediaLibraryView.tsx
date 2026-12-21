@@ -12,7 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AdPod, DEFAULT_MEDIA_CATEGORIES, MediaCategory, MediaItem, Playlist } from '../types/broadcast';
+import { AdPod, MediaCategory, MediaItem, Playlist } from '../types/broadcast';
 import {
   isElectronDesktop,
   pickDesktopFolderPath,
@@ -29,7 +29,10 @@ interface MediaLibraryViewProps {
   mediaCategories: string[];
   ownerId: string;
   onAddCategory: (name: string) => Promise<void>;
-  onDeleteCategory: (name: string) => Promise<void>;
+  onDeleteCategory: (
+    name: string,
+    options?: { mode?: 'reassign' | 'delete_items'; targetCategory?: string }
+  ) => Promise<void>;
   onSaveMedia: (item: MediaItem, isNew: boolean) => Promise<void>;
   onSaveMediaBatch: (items: MediaItem[]) => Promise<MediaItem[]>;
   onDeleteMedia: (id: string) => Promise<void>;
@@ -54,8 +57,6 @@ const CATEGORY_LABELS: Record<MediaCategory, string> = {
   bumper: 'Corto / Cortinilla',
 };
 
-const CORE_NAMES = new Set(DEFAULT_MEDIA_CATEGORIES.map((c) => c.name));
-
 export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   mediaItems,
   mediaCategories,
@@ -79,6 +80,8 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
 
   const [newCategoryOpen, setNewCategoryOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [pendingDeleteCat, setPendingDeleteCat] = useState<string | null>(null);
+  const [reassignTargetCat, setReassignTargetCat] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -512,15 +515,15 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           {effectiveCategories.map((catName) => {
             const count = categoryCounts.get(catName) || 0;
             const active = activeCategoryTab === catName;
-            const isCustom = !CORE_NAMES.has(catName);
+            const isSaved = mediaCategories.some(
+              (c) => c.trim().toLowerCase() === catName.trim().toLowerCase()
+            );
             return (
               <div key={catName} className="inline-flex items-center">
                 <button
                   type="button"
                   onClick={() => selectCategoryTab(catName)}
-                  className={`px-3 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap ${
-                    isCustom && count === 0 ? 'rounded-l-lg border-r-0' : 'rounded-lg'
-                  } ${
+                  className={`px-3 py-1.5 text-xs font-medium border border-r-0 rounded-l-lg transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-amber-600 border-amber-500 text-white'
                       : 'bg-[#0B0F17] border-slate-800 text-slate-300 hover:border-slate-700'
@@ -530,25 +533,133 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                   <span className={active ? 'text-amber-100' : 'text-slate-500'}>
                     ({count})
                   </span>
+                  {!isSaved && (
+                    <span className="ml-1 text-[10px] text-amber-400" title="Solo existe por videos asignados">
+                      •
+                    </span>
+                  )}
                 </button>
-                {isCustom && count === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (activeCategoryTab === catName) selectCategoryTab('all');
-                      void onDeleteCategory(catName);
-                    }}
-                    title={`Quitar categoría ${catName}`}
-                    aria-label={`Quitar categoría ${catName}`}
-                    className="px-1.5 py-1.5 rounded-r-lg border border-slate-800 bg-[#0B0F17] text-slate-500 hover:text-red-400"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const others = mediaCategories.filter(
+                      (c) => c.trim().toLowerCase() !== catName.trim().toLowerCase()
+                    );
+                    setReassignTargetCat(others[0] || '');
+                    setPendingDeleteCat(catName);
+                  }}
+                  title={`Eliminar categoría ${catName}`}
+                  aria-label={`Eliminar categoría ${catName}`}
+                  className={`px-1.5 py-1.5 rounded-r-lg border transition-colors ${
+                    active
+                      ? 'bg-amber-700/60 border-amber-500 text-amber-100 hover:bg-red-600 hover:border-red-500 hover:text-white'
+                      : 'border-slate-800 bg-[#0B0F17] text-slate-500 hover:text-red-400'
+                  }`}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             );
           })}
         </div>
+
+        {/* Inline Category Delete Confirmation */}
+        {pendingDeleteCat && (() => {
+          const count = categoryCounts.get(pendingDeleteCat) || 0;
+          const remainingCats = mediaCategories.filter(
+            (c) => c.trim().toLowerCase() !== pendingDeleteCat.trim().toLowerCase()
+          );
+          return (
+            <div className="bg-red-950/30 border border-red-700/60 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1 min-w-[220px]">
+                <div className="text-red-200 font-semibold">
+                  ¿Eliminar la categoría "{pendingDeleteCat}"?
+                </div>
+                {count > 0 ? (
+                  <p className="text-[11px] text-red-200/80">
+                    Tiene <strong>{count}</strong> {count === 1 ? 'archivo' : 'archivos'}. Elige qué hacer con ellos:
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-300">
+                    Esta categoría está vacía y se eliminará sin afectar tus videos.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {count > 0 && remainingCats.length > 0 && (
+                  <>
+                    <select
+                      value={reassignTargetCat || remainingCats[0]}
+                      onChange={(e) => setReassignTargetCat(e.target.value)}
+                      className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    >
+                      {remainingCats.map((c) => (
+                        <option key={c} value={c}>
+                          Mover a: {c}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const target = pendingDeleteCat;
+                        setPendingDeleteCat(null);
+                        if (activeCategoryTab === target) selectCategoryTab('all');
+                        await onDeleteCategory(target, {
+                          mode: 'reassign',
+                          targetCategory: reassignTargetCat || remainingCats[0],
+                        });
+                        setScanMsg(`Categoría "${target}" eliminada y ${count} archivos movidos a "${reassignTargetCat || remainingCats[0]}".`);
+                      }}
+                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-medium"
+                    >
+                      Mover y quitar
+                    </button>
+                  </>
+                )}
+
+                {count > 0 ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const target = pendingDeleteCat;
+                      setPendingDeleteCat(null);
+                      if (activeCategoryTab === target) selectCategoryTab('all');
+                      await onDeleteCategory(target, { mode: 'delete_items' });
+                      setScanMsg(`Categoría "${target}" y sus ${count} archivos eliminados definitivamente.`);
+                    }}
+                    className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-lg font-semibold"
+                  >
+                    Borrar categoría + {count} videos
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const target = pendingDeleteCat;
+                      setPendingDeleteCat(null);
+                      if (activeCategoryTab === target) selectCategoryTab('all');
+                      await onDeleteCategory(target);
+                      setScanMsg(`Categoría "${target}" eliminada.`);
+                    }}
+                    className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-lg font-semibold"
+                  >
+                    Confirmar eliminación
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteCat(null)}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Active Category Import & Playlist Action Strip */}
         <div className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">

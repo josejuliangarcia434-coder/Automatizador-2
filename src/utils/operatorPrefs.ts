@@ -3,6 +3,7 @@ export interface LocalBroadcastPrefs {
   adAudioVolume: number; // 0..100 for ad breaks
   liveAudioVolume: number; // 0..100 for live inputs (Mass/Adoration)
   operatorModeLocked: boolean; // Booth lock: allows On-Air playout, hides destructive/admin edits
+  autoPrunePastDays: boolean; // Automatically delete scheduleDays strictly before today
 }
 
 const PREFS_STORAGE_KEY = 'canalflow_local_broadcast_prefs_v1';
@@ -12,6 +13,7 @@ export const DEFAULT_LOCAL_BROADCAST_PREFS: LocalBroadcastPrefs = {
   adAudioVolume: 92,
   liveAudioVolume: 100,
   operatorModeLocked: false,
+  autoPrunePastDays: true,
 };
 
 function clampVol(v: unknown, fallback: number): number {
@@ -30,6 +32,8 @@ export function loadLocalBroadcastPrefs(): LocalBroadcastPrefs {
         adAudioVolume: clampVol(parsed.adAudioVolume, 92),
         liveAudioVolume: clampVol(parsed.liveAudioVolume, 100),
         operatorModeLocked: Boolean(parsed.operatorModeLocked),
+        autoPrunePastDays:
+          typeof parsed.autoPrunePastDays === 'boolean' ? parsed.autoPrunePastDays : true,
       };
     }
   } catch {
@@ -44,6 +48,7 @@ export function saveLocalBroadcastPrefs(prefs: LocalBroadcastPrefs): LocalBroadc
     adAudioVolume: clampVol(prefs.adAudioVolume, 92),
     liveAudioVolume: clampVol(prefs.liveAudioVolume, 100),
     operatorModeLocked: Boolean(prefs.operatorModeLocked),
+    autoPrunePastDays: Boolean(prefs.autoPrunePastDays),
   };
   try {
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(normalized));

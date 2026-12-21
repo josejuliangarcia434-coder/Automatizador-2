@@ -48,6 +48,7 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
   onDeleteSeries,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(seriesList[0]?.id || '');
+  const [confirmDeleteSeriesId, setConfirmDeleteSeriesId] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showCatalogPanel, setShowCatalogPanel] = useState(false);
   const [showRecatalogBar, setShowRecatalogBar] = useState(false);
@@ -754,7 +755,7 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
                       onClick={() =>
                         void onAdvanceEpisode(
                           selectedSeries.id,
-                          (selectedSeries.nextEpisodeIndex + 1) % selectedSeries.episodes.length
+                          (selectedSeries.nextEpisodeIndex + 1) % Math.max(1, selectedSeries.episodes.length)
                         )
                       }
                       className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs rounded-lg flex items-center gap-1.5"
@@ -766,11 +767,26 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => void onDeleteSeries(selectedSeries.id)}
+                  onClick={async () => {
+                    if (confirmDeleteSeriesId !== selectedSeries.id) {
+                      setConfirmDeleteSeriesId(selectedSeries.id);
+                      return;
+                    }
+                    const delId = selectedSeries.id;
+                    const next = seriesList.find((s) => s.id !== delId);
+                    setConfirmDeleteSeriesId(null);
+                    setSelectedId(next?.id || '');
+                    await onDeleteSeries(delId);
+                  }}
                   aria-label="Eliminar serie"
-                  className="p-2 text-slate-500 hover:text-red-400"
+                  className={`px-2 py-1.5 rounded-lg text-xs inline-flex items-center gap-1 transition ${
+                    confirmDeleteSeriesId === selectedSeries.id
+                      ? 'bg-red-600 text-white font-semibold'
+                      : 'text-slate-500 hover:text-red-400'
+                  }`}
                 >
                   <Trash2 className="w-4 h-4" />
+                  {confirmDeleteSeriesId === selectedSeries.id ? '¿Confirmar?' : ''}
                 </button>
               </div>
             </div>
