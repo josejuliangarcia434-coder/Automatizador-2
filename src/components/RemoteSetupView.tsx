@@ -1,0 +1,222 @@
+import React, { useMemo, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  Check,
+  CheckCircle2,
+  Cloud,
+  Copy,
+  RefreshCw,
+  Smartphone,
+  Wifi,
+  WifiOff,
+  XCircle,
+} from 'lucide-react';
+import { RemoteHostLogEntry } from '../hooks/useRemoteControl';
+
+interface RemoteSetupViewProps {
+  isCloudActive: boolean;
+  userDisplayName?: string | null;
+  enabled: boolean;
+  onToggleEnabled: (next: boolean) => void;
+  lastPublishedAt: number | null;
+  hostError: string | null;
+  recentLogs: RemoteHostLogEntry[];
+  onPublishNow: () => void;
+  onSignIn: () => void;
+}
+
+export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
+  isCloudActive,
+  userDisplayName,
+  enabled,
+  onToggleEnabled,
+  lastPublishedAt,
+  hostError,
+  recentLogs,
+  onPublishNow,
+  onSignIn,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  const remoteUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const base = window.location.origin + window.location.pathname;
+    return `${base}?remote=1`;
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(remoteUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const lastPubStr = lastPublishedAt
+    ? new Date(lastPublishedAt).toLocaleTimeString('es-ES')
+    : 'Aún sin publicar';
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div className="pb-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-xl font-semibold text-white flex items-center gap-2.5">
+            <Smartphone className="w-5 h-5 text-amber-400" />
+            Control Remoto Móvil
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Supervisa la emisión y envía órdenes a vMix desde cualquier teléfono por internet usando tu misma cuenta Google.
+          </p>
+        </div>
+
+        <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-[#111827] border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => onToggleEnabled(e.target.checked)}
+            className="accent-emerald-500 rounded"
+          />
+          Escuchar órdenes en esta PC
+        </label>
+      </div>
+
+      {!isCloudActive ? (
+        <div className="bg-[#111827] border border-amber-700/60 rounded-xl p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <Cloud className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-white">
+                Conecta tu cuenta Google para activar el control móvil
+              </h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                El enlace entre tu celular y esta cabina viaja cifrado a través de tu cuenta privada de Firebase. No requiere abrir puertos ni configurar tu router.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors"
+          >
+            Conectar Cuenta Google
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+          {/* QR & Pairing Card */}
+          <div className="md:col-span-5 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col items-center text-center space-y-4">
+            <div className="bg-white p-3 rounded-xl">
+              <QRCodeSVG value={remoteUrl || 'https://localhost/?remote=1'} size={168} />
+            </div>
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-white">
+                Escanea con tu celular
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Abre el enlace en tu móvil e inicia sesión con la cuenta{' '}
+                <strong className="text-slate-200">{userDisplayName || 'de cabina'}</strong>.
+                Puedes agregarla a la pantalla de inicio como app.
+              </p>
+            </div>
+            <div className="w-full space-y-2">
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 font-mono text-[11px] text-slate-300 truncate">
+                {remoteUrl}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="w-full py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'Enlace copiado' : 'Copiar enlace móvil'}
+              </button>
+            </div>
+          </div>
+
+          {/* Host Status & Command Log */}
+          <div className="md:col-span-7 space-y-5">
+            <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  {enabled ? (
+                    <Wifi className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <WifiOff className="w-4 h-4 text-amber-400" />
+                  )}
+                  Estado del Puente Remoto
+                </div>
+                <button
+                  type="button"
+                  onClick={onPublishNow}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Publicar estado
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3 space-y-1">
+                  <div className="text-slate-400 text-[11px]">Escucha activa</div>
+                  <div className={enabled ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                    {enabled ? 'Activa (esperando órdenes)' : 'Pausada en esta PC'}
+                  </div>
+                </div>
+                <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3 space-y-1">
+                  <div className="text-slate-400 text-[11px]">Última actualización</div>
+                  <div className="font-mono text-slate-200 tabular-nums">{lastPubStr}</div>
+                </div>
+              </div>
+
+              {hostError && (
+                <div className="text-xs text-red-300 bg-red-950/40 border border-red-800/70 rounded-lg px-3 py-2">
+                  Error de enlace remoto: {hostError}
+                </div>
+              )}
+
+              <div className="text-[11px] text-slate-400 leading-relaxed">
+                Seguridad integrada: las órdenes con más de 60 segundos de antigüedad se descartan automáticamente para evitar cambios accidentales al volver a abrir la cabina, y el botón de Emergencia en el móvil pide doble toque.
+              </div>
+            </div>
+
+            <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-white">
+                Órdenes recientes recibidas del móvil
+              </div>
+              <div className="divide-y divide-slate-800/70 max-h-56 overflow-y-auto text-xs">
+                {recentLogs.length === 0 ? (
+                  <div className="px-4 py-6 text-slate-500 text-center">
+                    Aún no se han recibido órdenes remotas en esta sesión.
+                  </div>
+                ) : (
+                  recentLogs.map((entry) => (
+                    <div key={entry.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          {entry.status === 'executed' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          )}
+                          <span className="font-medium text-slate-100 truncate">{entry.label}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5 pl-5">
+                          {entry.message}
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-500 shrink-0 tabular-nums">
+                        {entry.time}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

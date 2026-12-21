@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, LogIn, LogOut, Menu, X } from 'lucide-react';
 import { AdsManagerView } from './components/AdsManagerView';
 import { AsRunLogView } from './components/AsRunLogView';
@@ -7,7 +7,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstantDayModal } from './components/InstantDayModal';
 import { MasterControlView } from './components/MasterControlView';
 import { MediaLibraryView } from './components/MediaLibraryView';
+import { MobileRemoteView } from './components/MobileRemoteView';
 import { PlaylistsView } from './components/PlaylistsView';
+import { RemoteSetupView } from './components/RemoteSetupView';
 import { ScheduleGridView } from './components/ScheduleGridView';
 import { SeriesManagerView } from './components/SeriesManagerView';
 import { Sidebar } from './components/Sidebar';
@@ -15,7 +17,13 @@ import { VmixConnectionModal } from './components/VmixConnectionModal';
 import { useBroadcastStore } from './hooks/useBroadcastStore';
 import { usePlayoutEngine } from './hooks/usePlayoutEngine';
 import {
+  loadRemoteHostEnabled,
+  saveRemoteHostEnabled,
+  useRemoteControlHost,
+} from './hooks/useRemoteControl';
+import {
   AppSection,
+  RemoteCommand,
   ScheduleBlock,
   ScheduleDay,
 } from './types/broadcast';
@@ -43,15 +51,27 @@ function BroadcastWorkspace() {
   const [operatorLocked, setOperatorLocked] = useState<boolean>(
     () => loadLocalBroadcastPrefs().operatorModeLocked
   );
+  const [remoteHostEnabled, setRemoteHostEnabled] = useState<boolean>(loadRemoteHostEnabled);
   const [bridgeWarning, setBridgeWarning] = useState<string | null>(null);
   const dailyRefreshInFlightRef = useRef(false);
+
+  const handleToggleRemoteHost = useCallback((next: boolean) => {
+    setRemoteHostEnabled(next);
+    saveRemoteHostEnabled(next);
+  }, []);
 
   const handleToggleOperatorLock = useCallback(() => {
     setOperatorLocked((prev) => {
       const next = !prev;
       const cur = loadLocalBroadcastPrefs();
       saveLocalBroadcastPrefs({ ...cur, operatorModeLocked: next });
-      if (next && activeSection !== 'master' && activeSection !== 'schedule' && activeSection !== 'asrun') {
+      if (
+        next &&
+        activeSection !== 'master' &&
+        activeSection !== 'schedule' &&
+        activeSection !== 'asrun' &&
+        activeSection !== 'remote'
+      ) {
         setActiveSection('master');
       }
       return next;
@@ -129,6 +149,134 @@ function BroadcastWorkspace() {
       void store.advanceSeriesEpisodeCursor(seriesId, nextIdx);
     },
     onDailyRefreshCheck: handleDailyRefreshCheck,
+  });
+
+  const remoteSnapshot = useMemo(() => {
+    const inter = engine.playout.interruptedProgram;
+    const activeAd = inter ? inter.adQueue[inter.currentAdIndex] : null;
+    const isAdBreak = Boolean(inter);
+    return {
+      stationName: store.stationName || 'CanalFlow',
+      hostActive: remoteHostEnabled,
+      vmixConnected: engine.vmixStatus.connected,
+      isRunning: engine.playout.isRunning,
+      autoFollow: engine.playout.autoFollow,
+      overlayActive: engine.playout.overlayActive,
+      emergencyActive: Boolean(engine.playout.emergencyActive),
+      isAdBreak,
+      dateKey: engine.playout.dateKey,
+      currentBlockId: engine.currentBlock?.id || '',
+      currentTitle: engine.currentBlock?.title || '',
+      currentSubtitle: engine.currentBlock?.subtitle || '',
+      currentDurationSec: isAdBreak
+        ? activeAd?.durationSec || 0
+        : engine.currentBlock?.durationSec || 0,
+      currentElapsedSec: isAdBreak
+        ? inter?.currentAdElapsedSec || 0
+        : engine.playout.elapsedSec || 0,
+      elapsedAnchorMs: isAdBreak
+        ? inter?.adAnchorTimestampMs || Date.now()
+        : engine.playout.anchorTimestampMs || Date.now(),
+      nextBlockId: engine.nextBlock?.id || '',
+      nextTitle: engine.nextBlock?.title || '',
+      nextStartTime: engine.nextBlock?.startTime || '',
+      adPodName: inter?.adPodName || '',
+      adSpotLabel: activeAd?.title || '',
+      lastError: engine.playout.lastError || '',
+      bgClockEnabled: engine.bgClockPrefs.enabled,
+      virtualNowTitle: engine.virtualNow.block?.title || '',
+      virtualNowElapsedSec: engine.virtualNow.elapsedSec || 0,
+    };
+  }, [
+    engine.bgClockPrefs.enabled,
+    engine.currentBlock,
+    engine.nextBlock,
+    engine.playout,
+    engine.virtualNow.block?.title,
+    engine.virtualNow.elapsedSec,
+    engine.vmixStatus.connected,
+    remoteHostEnabled,
+    store.stationName,
+  ]);
+
+  const handleExecuteRemoteCommand = useCallback(
+    async (cmd: RemoteCommand): Promise<{ ok: boolean; message: string }> => {
+      switch (cmd.action) {
+        case 'PLAY_PAUSE': {
+          const wasRunning = engine.playout.isRunning;
+          await engine.togglePlayPause();
+          return {
+            ok: true,
+            message: wasRunning ? 'Emisión pausada desde el móvil.' : 'Emisión reanudada desde el móvil.',
+          };
+        }
+        case 'SYNC_WALL_CLOCK': {
+          await engine.syncToWallClockNow();
+          return { ok: true, message: 'Sincronizado al horario actual en vivo.' };
+        }
+        case 'TAKE_NEXT': {
+          if (!engine.nextBlock) {
+            return { ok: false, message: 'No hay un siguiente bloque programado.' };
+          }
+          await engine.takeBlockOnAir(engine.nextBlock, 0);
+          return { ok: true, message: `Al aire: ${engine.nextBlock.title}` };
+        }
+        case 'TAKE_BLOCK': {
+          const dayBlocks = engine.activeDay?.blocks || [];
+          const target = dayBlocks.find((b) => b.id === cmd.targetId);
+          if (!target) {
+            return { ok: false, message: 'Bloque no encontrado en la parrilla activa.' };
+          }
+          await engine.takeBlockOnAir(target, 0);
+          return { ok: true, message: `Al aire: ${target.title}` };
+        }
+        case 'TRIGGER_AD_BREAK': {
+          if (!cmd.targetId) {
+            return { ok: false, message: 'Selecciona una tanda publicitaria válida.' };
+          }
+          await engine.triggerAdBreak(cmd.targetId);
+          return { ok: true, message: 'Tanda publicitaria enviada al aire.' };
+        }
+        case 'RESUME_PROGRAM': {
+          await engine.resumeInterruptedProgram();
+          return { ok: true, message: 'Retorno al programa principal ejecutado.' };
+        }
+        case 'TOGGLE_LOGO': {
+          await engine.toggleOverlay();
+          return {
+            ok: true,
+            message: engine.playout.overlayActive ? 'Logo ocultado.' : 'Logo activado.',
+          };
+        }
+        case 'TOGGLE_AUTO_FOLLOW': {
+          engine.toggleAutoFollow();
+          return {
+            ok: true,
+            message: engine.playout.autoFollow
+              ? 'Auto-Continuar desactivado.'
+              : 'Auto-Continuar activado.',
+          };
+        }
+        case 'EMERGENCY': {
+          await engine.triggerEmergencySlate();
+          return { ok: true, message: 'Cortinilla de Emergencia activada.' };
+        }
+        case 'REQUEST_REFRESH': {
+          return { ok: true, message: 'Estado de cabina actualizado.' };
+        }
+        default:
+          return { ok: false, message: 'Orden no reconocida.' };
+      }
+    },
+    [engine]
+  );
+
+  const remoteHost = useRemoteControlHost({
+    uid: store.user?.uid || null,
+    isCloudActive: store.isCloudActive,
+    enabled: remoteHostEnabled,
+    snapshot: remoteSnapshot,
+    onExecuteCommand: handleExecuteRemoteCommand,
   });
 
   const handleSendBlockFromGrid = (block: ScheduleBlock) => {
@@ -236,6 +384,15 @@ function BroadcastWorkspace() {
             }`}
           >
             Series
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('remote')}
+            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+              activeSection === 'remote' ? 'text-amber-400' : ''
+            }`}
+          >
+            Control Móvil
           </button>
         </nav>
 
@@ -493,6 +650,20 @@ function BroadcastWorkspace() {
               onClearLogs={engine.clearAsRunLogs}
             />
           )}
+
+          {activeSection === 'remote' && (
+            <RemoteSetupView
+              isCloudActive={store.isCloudActive}
+              userDisplayName={store.user?.displayName || store.user?.email}
+              enabled={remoteHostEnabled}
+              onToggleEnabled={handleToggleRemoteHost}
+              lastPublishedAt={remoteHost.lastPublishedAt}
+              hostError={remoteHost.hostError}
+              recentLogs={remoteHost.recentLogs}
+              onPublishNow={() => void remoteHost.pushStatusNow()}
+              onSignIn={() => void store.signInWithGoogle()}
+            />
+          )}
         </main>
       </div>
 
@@ -535,6 +706,18 @@ function BroadcastWorkspace() {
 }
 
 export default function App() {
+  const isRemoteMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('remote') === '1';
+
+  if (isRemoteMode) {
+    return (
+      <ErrorBoundary>
+        <MobileRemoteView />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <BroadcastWorkspace />

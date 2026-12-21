@@ -166,6 +166,114 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RemoteLiveStatus": {
+      "title": "RemoteLiveStatus",
+      "description": "Compact live broadcast status snapshot published by the playout PC for the mobile remote panel.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stationName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hostActive": { "type": "boolean" },
+        "vmixConnected": { "type": "boolean" },
+        "isRunning": { "type": "boolean" },
+        "autoFollow": { "type": "boolean" },
+        "overlayActive": { "type": "boolean" },
+        "emergencyActive": { "type": "boolean" },
+        "isAdBreak": { "type": "boolean" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "currentBlockId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "currentTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "currentSubtitle": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "currentDurationSec": { "type": "integer" },
+        "currentElapsedSec": { "type": "integer" },
+        "elapsedAnchorMs": { "type": "integer" },
+        "nextBlockId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "nextTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "nextStartTime": { "type": "string", "minLength": 0, "maxLength": 8 },
+        "adPodName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "adSpotLabel": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "lastError": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "lastAckCommandId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "lastAckMessage": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "bgClockEnabled": { "type": "boolean" },
+        "virtualNowTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "virtualNowElapsedSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "stationName",
+        "hostActive",
+        "vmixConnected",
+        "isRunning",
+        "autoFollow",
+        "overlayActive",
+        "emergencyActive",
+        "isAdBreak",
+        "dateKey",
+        "currentBlockId",
+        "currentTitle",
+        "currentSubtitle",
+        "currentDurationSec",
+        "currentElapsedSec",
+        "elapsedAnchorMs",
+        "nextBlockId",
+        "nextTitle",
+        "nextStartTime",
+        "adPodName",
+        "adSpotLabel",
+        "lastError",
+        "lastAckCommandId",
+        "lastAckMessage",
+        "bgClockEnabled",
+        "virtualNowTitle",
+        "virtualNowElapsedSec",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RemoteCommand": {
+      "title": "RemoteCommand",
+      "description": "Single remote control command dispatched from the mobile device to the authenticated playout PC.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": {
+          "type": "string",
+          "enum": [
+            "PLAY_PAUSE",
+            "SYNC_WALL_CLOCK",
+            "TAKE_NEXT",
+            "TAKE_BLOCK",
+            "TRIGGER_AD_BREAK",
+            "RESUME_PROGRAM",
+            "TOGGLE_LOGO",
+            "TOGGLE_AUTO_FOLLOW",
+            "EMERGENCY",
+            "REQUEST_REFRESH"
+          ]
+        },
+        "targetId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "executed", "failed", "expired"] },
+        "resultMessage": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "createdAtClientMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "action",
+        "targetId",
+        "label",
+        "status",
+        "resultMessage",
+        "createdAtClientMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -200,6 +308,14 @@
     "/users/{userId}/vmixConfig/{configId}": {
       "schema": { "$ref": "#/entities/VmixConfig" },
       "description": "vMix connection and transition settings."
+    },
+    "/users/{userId}/remoteStatus/{statusId}": {
+      "schema": { "$ref": "#/entities/RemoteLiveStatus" },
+      "description": "Live playout status snapshot published by the playout PC (doc id: live)."
+    },
+    "/users/{userId}/remoteCommands/{commandId}": {
+      "schema": { "$ref": "#/entities/RemoteCommand" },
+      "description": "Pending and executed remote commands sent from mobile device to the playout PC."
     }
   }
 }

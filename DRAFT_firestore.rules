@@ -2,12 +2,12 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Pillar 4.1: Global Safety Net (Default Deny)
+    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Pillar 3: Reusable Hardened Global Helpers
+    // Reusable Hardened Global Helpers
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -51,11 +51,12 @@ service cloud.firestore {
     // Entity Validators
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'stationName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'stationName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'stationName', 'mediaCategories', 'createdAt', 'updatedAt'])
         && data.uid == request.auth.uid
         && isValidId(data.uid)
         && isBoundedString(data.displayName, 1, 100)
         && isBoundedString(data.stationName, 1, 80)
+        && (!('mediaCategories' in data) || isValidStringList(data.mediaCategories, 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -66,17 +67,21 @@ service cloud.firestore {
           'vmixInputName', 'allowAdInterrupt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'title', 'category', 'filePath', 'durationSec',
-          'vmixInputName', 'allowAdInterrupt', 'createdAt', 'updatedAt'
+          'ownerId', 'title', 'category', 'categoryLabel', 'filePath', 'durationSec',
+          'vmixInputName', 'allowAdInterrupt', 'isDailyReplaceable', 'dailyWatchFolder',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && isBoundedString(data.title, 1, 120)
         && data.category in ['program', 'movie', 'ad', 'bumper']
+        && (!('categoryLabel' in data) || isBoundedString(data.categoryLabel, 0, 60))
         && isBoundedString(data.filePath, 1, 300)
         && data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 86400
         && isBoundedString(data.vmixInputName, 0, 100)
         && data.allowAdInterrupt is bool
+        && (!('isDailyReplaceable' in data) || data.isDailyReplaceable is bool)
+        && (!('dailyWatchFolder' in data) || isBoundedString(data.dailyWatchFolder, 0, 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -95,8 +100,8 @@ service cloud.firestore {
         && isBoundedString(data.title, 1, 120)
         && isBoundedString(data.synopsis, 0, 400)
         && isValidIntList(data.airDays, 7)
-        && data.nextEpisodeIndex is int && data.nextEpisodeIndex >= 0 && data.nextEpisodeIndex <= 500
-        && isValidMapList(data.episodes, 120)
+        && data.nextEpisodeIndex is int && data.nextEpisodeIndex >= 0 && data.nextEpisodeIndex <= 1000
+        && isValidMapList(data.episodes, 400)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -108,16 +113,17 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'mode', 'mediaIds', 'targetSlotStart',
-          'targetSlotEnd', 'cutMode', 'createdAt', 'updatedAt'
+          'targetSlotEnd', 'cutMode', 'isFillerOnly', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && isBoundedString(data.name, 1, 100)
         && data.mode in ['sequential', 'shuffle']
-        && isValidStringList(data.mediaIds, 100)
+        && isValidStringList(data.mediaIds, 200)
         && isBoundedString(data.targetSlotStart, 5, 8)
         && isBoundedString(data.targetSlotEnd, 5, 8)
         && data.cutMode in ['hard_cut', 'finish_current']
+        && (!('isFillerOnly' in data) || data.isFillerOnly is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -136,7 +142,7 @@ service cloud.firestore {
         && isBoundedString(data.name, 1, 100)
         && isBoundedString(data.introMediaId, 0, 128)
         && isBoundedString(data.outroMediaId, 0, 128)
-        && isValidStringList(data.spotIds, 25)
+        && isValidStringList(data.spotIds, 50)
         && data.prerollOverlapSec is int && data.prerollOverlapSec >= 0 && data.prerollOverlapSec <= 15
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -148,7 +154,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'name', 'daysOfWeek', 'slots', 'autoFillPlaylistId',
+          'ownerId', 'name', 'daysOfWeek', 'slots', 'adWindows', 'autoFillPlaylistId',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
@@ -156,6 +162,7 @@ service cloud.firestore {
         && isBoundedString(data.name, 1, 100)
         && isValidIntList(data.daysOfWeek, 7)
         && isValidMapList(data.slots, 40)
+        && (!('adWindows' in data) || isValidMapList(data.adWindows, 20))
         && isBoundedString(data.autoFillPlaylistId, 0, 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -171,7 +178,7 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && isValidMapList(data.blocks, 80)
+        && isValidMapList(data.blocks, 250)
         && data.totalDurationSec is int && data.totalDurationSec >= 0 && data.totalDurationSec <= 172800
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -181,12 +188,21 @@ service cloud.firestore {
       return data.keys().hasAll([
           'ownerId', 'host', 'port', 'bridgeUrl', 'connectionMode',
           'defaultTransition', 'transitionMs', 'adInputNumber',
-          'overlayChannel', 'autoResumePrerollSec', 'createdAt', 'updatedAt'
+          'overlayChannel', 'overlayInputNumber', 'enableOverlays',
+          'autoLoadInputs', 'pollIntervalMs', 'autoResumePrerollSec',
+          'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerId', 'host', 'port', 'bridgeUrl', 'connectionMode',
           'defaultTransition', 'transitionMs', 'adInputNumber',
-          'overlayChannel', 'autoResumePrerollSec', 'createdAt', 'updatedAt'
+          'overlayChannel', 'overlayInputNumber', 'enableOverlays',
+          'autoLoadInputs', 'autoRemovePreviousInput',
+          'autoRefreshDailyVideos', 'dailyRefreshTime',
+          'pollIntervalMs', 'autoResumePrerollSec',
+          'enablePreloadPreview', 'preloadLeadSec', 'useVmixEndOfFileTrigger',
+          'emergencyInputNumber', 'emergencyFilePath', 'autoFallbackToEmergency',
+          'forceAudioOn', 'autoStartWithWindows', 'autoStartBroadcastOnBoot',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
@@ -197,8 +213,100 @@ service cloud.firestore {
         && data.defaultTransition in ['Cut', 'Fade', 'Merge', 'Wipe']
         && data.transitionMs is int && data.transitionMs >= 0 && data.transitionMs <= 5000
         && data.adInputNumber is int && data.adInputNumber >= 1 && data.adInputNumber <= 200
-        && data.overlayChannel is int && data.overlayChannel >= 1 && data.overlayChannel <= 4
+        && data.overlayChannel is int && data.overlayChannel >= 1 && data.overlayChannel <= 8
+        && data.overlayInputNumber is int && data.overlayInputNumber >= 1 && data.overlayInputNumber <= 200
+        && data.enableOverlays is bool
+        && data.autoLoadInputs is bool
+        && (!('autoRemovePreviousInput' in data) || data.autoRemovePreviousInput is bool)
+        && (!('autoRefreshDailyVideos' in data) || data.autoRefreshDailyVideos is bool)
+        && (!('dailyRefreshTime' in data) || isBoundedString(data.dailyRefreshTime, 4, 8))
+        && data.pollIntervalMs is int && data.pollIntervalMs >= 500 && data.pollIntervalMs <= 10000
         && data.autoResumePrerollSec is int && data.autoResumePrerollSec >= 0 && data.autoResumePrerollSec <= 15
+        && (!('enablePreloadPreview' in data) || data.enablePreloadPreview is bool)
+        && (!('preloadLeadSec' in data) || (data.preloadLeadSec is int && data.preloadLeadSec >= 5 && data.preloadLeadSec <= 60))
+        && (!('useVmixEndOfFileTrigger' in data) || data.useVmixEndOfFileTrigger is bool)
+        && (!('emergencyInputNumber' in data) || (data.emergencyInputNumber is int && data.emergencyInputNumber >= 1 && data.emergencyInputNumber <= 200))
+        && (!('emergencyFilePath' in data) || isBoundedString(data.emergencyFilePath, 0, 300))
+        && (!('autoFallbackToEmergency' in data) || data.autoFallbackToEmergency is bool)
+        && (!('forceAudioOn' in data) || data.forceAudioOn is bool)
+        && (!('autoStartWithWindows' in data) || data.autoStartWithWindows is bool)
+        && (!('autoStartBroadcastOnBoot' in data) || data.autoStartBroadcastOnBoot is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRemoteLiveStatus(data) {
+      return data.keys().hasAll([
+          'ownerId', 'stationName', 'hostActive', 'vmixConnected', 'isRunning',
+          'autoFollow', 'overlayActive', 'emergencyActive', 'isAdBreak', 'dateKey',
+          'currentBlockId', 'currentTitle', 'currentSubtitle', 'currentDurationSec',
+          'currentElapsedSec', 'elapsedAnchorMs', 'nextBlockId', 'nextTitle',
+          'nextStartTime', 'adPodName', 'adSpotLabel', 'lastError',
+          'lastAckCommandId', 'lastAckMessage', 'bgClockEnabled',
+          'virtualNowTitle', 'virtualNowElapsedSec', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'stationName', 'hostActive', 'vmixConnected', 'isRunning',
+          'autoFollow', 'overlayActive', 'emergencyActive', 'isAdBreak', 'dateKey',
+          'currentBlockId', 'currentTitle', 'currentSubtitle', 'currentDurationSec',
+          'currentElapsedSec', 'elapsedAnchorMs', 'nextBlockId', 'nextTitle',
+          'nextStartTime', 'adPodName', 'adSpotLabel', 'lastError',
+          'lastAckCommandId', 'lastAckMessage', 'bgClockEnabled',
+          'virtualNowTitle', 'virtualNowElapsedSec', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isBoundedString(data.stationName, 1, 80)
+        && data.hostActive is bool
+        && data.vmixConnected is bool
+        && data.isRunning is bool
+        && data.autoFollow is bool
+        && data.overlayActive is bool
+        && data.emergencyActive is bool
+        && data.isAdBreak is bool
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isBoundedString(data.currentBlockId, 0, 128)
+        && isBoundedString(data.currentTitle, 0, 120)
+        && isBoundedString(data.currentSubtitle, 0, 160)
+        && data.currentDurationSec is int && data.currentDurationSec >= 0 && data.currentDurationSec <= 172800
+        && data.currentElapsedSec is int && data.currentElapsedSec >= 0 && data.currentElapsedSec <= 172800
+        && data.elapsedAnchorMs is int && data.elapsedAnchorMs >= 0 && data.elapsedAnchorMs <= 9999999999999
+        && isBoundedString(data.nextBlockId, 0, 128)
+        && isBoundedString(data.nextTitle, 0, 120)
+        && isBoundedString(data.nextStartTime, 0, 8)
+        && isBoundedString(data.adPodName, 0, 100)
+        && isBoundedString(data.adSpotLabel, 0, 120)
+        && isBoundedString(data.lastError, 0, 240)
+        && isBoundedString(data.lastAckCommandId, 0, 128)
+        && isBoundedString(data.lastAckMessage, 0, 200)
+        && data.bgClockEnabled is bool
+        && isBoundedString(data.virtualNowTitle, 0, 120)
+        && data.virtualNowElapsedSec is int && data.virtualNowElapsedSec >= 0 && data.virtualNowElapsedSec <= 172800
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRemoteCommand(data) {
+      return data.keys().hasAll([
+          'ownerId', 'action', 'targetId', 'label', 'status',
+          'resultMessage', 'createdAtClientMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'action', 'targetId', 'label', 'status',
+          'resultMessage', 'createdAtClientMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.action in [
+          'PLAY_PAUSE', 'SYNC_WALL_CLOCK', 'TAKE_NEXT', 'TAKE_BLOCK',
+          'TRIGGER_AD_BREAK', 'RESUME_PROGRAM', 'TOGGLE_LOGO',
+          'TOGGLE_AUTO_FOLLOW', 'EMERGENCY', 'REQUEST_REFRESH'
+        ]
+        && isBoundedString(data.targetId, 0, 128)
+        && isBoundedString(data.label, 0, 120)
+        && data.status in ['pending', 'executed', 'failed', 'expired']
+        && isBoundedString(data.resultMessage, 0, 200)
+        && data.createdAtClientMs is int && data.createdAtClientMs >= 0 && data.createdAtClientMs <= 9999999999999
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -218,11 +326,11 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'stationName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'stationName', 'mediaCategories', 'updatedAt']);
       allow delete: if false;
 
       match /mediaItems/{itemId} {
-        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(itemId)
           && isOwner(userId)
@@ -237,13 +345,14 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'category', 'filePath', 'durationSec', 'vmixInputName', 'allowAdInterrupt', 'updatedAt'
+            'title', 'category', 'categoryLabel', 'filePath', 'durationSec', 'vmixInputName',
+            'allowAdInterrupt', 'isDailyReplaceable', 'dailyWatchFolder', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
 
       match /series/{seriesId} {
-        allow get: if isValidId(userId) && isValidId(seriesId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(seriesId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(seriesId)
           && isOwner(userId)
@@ -265,7 +374,7 @@ service cloud.firestore {
       }
 
       match /playlists/{playlistId} {
-        allow get: if isValidId(userId) && isValidId(playlistId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(playlistId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(playlistId)
           && isOwner(userId)
@@ -280,13 +389,13 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'mode', 'mediaIds', 'targetSlotStart', 'targetSlotEnd', 'cutMode', 'updatedAt'
+            'name', 'mode', 'mediaIds', 'targetSlotStart', 'targetSlotEnd', 'cutMode', 'isFillerOnly', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(playlistId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
 
       match /adPods/{podId} {
-        allow get: if isValidId(userId) && isValidId(podId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(podId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(podId)
           && isOwner(userId)
@@ -307,7 +416,7 @@ service cloud.firestore {
       }
 
       match /dayTemplates/{templateId} {
-        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(templateId)
           && isOwner(userId)
@@ -322,13 +431,13 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'daysOfWeek', 'slots', 'autoFillPlaylistId', 'updatedAt'
+            'name', 'daysOfWeek', 'slots', 'adWindows', 'autoFillPlaylistId', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(templateId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
 
       match /scheduleDays/{dayId} {
-        allow get: if isValidId(userId) && isValidId(dayId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(dayId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(dayId)
           && isOwner(userId)
@@ -348,7 +457,7 @@ service cloud.firestore {
       }
 
       match /vmixConfig/{configId} {
-        allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(configId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(userId) && isValidId(configId)
           && isOwner(userId)
@@ -364,9 +473,69 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'host', 'port', 'bridgeUrl', 'connectionMode', 'defaultTransition',
-            'transitionMs', 'adInputNumber', 'overlayChannel', 'autoResumePrerollSec', 'updatedAt'
+            'transitionMs', 'adInputNumber', 'overlayChannel', 'overlayInputNumber',
+            'enableOverlays', 'autoLoadInputs', 'autoRemovePreviousInput',
+            'autoRefreshDailyVideos', 'dailyRefreshTime',
+            'pollIntervalMs', 'autoResumePrerollSec',
+            'enablePreloadPreview', 'preloadLeadSec', 'useVmixEndOfFileTrigger',
+            'emergencyInputNumber', 'emergencyFilePath', 'autoFallbackToEmergency',
+            'forceAudioOn', 'autoStartWithWindows', 'autoStartBroadcastOnBoot',
+            'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(configId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /remoteStatus/{statusId} {
+        allow get: if isValidId(userId) && isValidId(statusId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(statusId)
+          && isOwner(userId)
+          && isValidRemoteLiveStatus(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(statusId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && isValidRemoteLiveStatus(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'stationName', 'hostActive', 'vmixConnected', 'isRunning', 'autoFollow',
+            'overlayActive', 'emergencyActive', 'isAdBreak', 'dateKey',
+            'currentBlockId', 'currentTitle', 'currentSubtitle', 'currentDurationSec',
+            'currentElapsedSec', 'elapsedAnchorMs', 'nextBlockId', 'nextTitle',
+            'nextStartTime', 'adPodName', 'adSpotLabel', 'lastError',
+            'lastAckCommandId', 'lastAckMessage', 'bgClockEnabled',
+            'virtualNowTitle', 'virtualNowElapsedSec', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /remoteCommands/{commandId} {
+        allow get: if isValidId(userId) && isValidId(commandId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(commandId)
+          && isOwner(userId)
+          && isValidRemoteCommand(incoming())
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(commandId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && existing().status == 'pending'
+          && isValidRemoteCommand(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().action == existing().action
+          && incoming().targetId == existing().targetId
+          && incoming().label == existing().label
+          && incoming().createdAtClientMs == existing().createdAtClientMs
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().status in ['executed', 'failed', 'expired']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resultMessage', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(commandId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
     }
   }

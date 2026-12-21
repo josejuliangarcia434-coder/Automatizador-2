@@ -11,6 +11,7 @@ import {
   Megaphone,
   Pencil,
   Radio,
+  Smartphone,
   Tv,
   Unlock,
   X,
@@ -42,6 +43,7 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ cl
   { id: 'playlists', label: 'Playlists por Horario', icon: ListMusic },
   { id: 'media', label: 'Catálogo Media', icon: Film },
   { id: 'asrun', label: 'Registro As-Run', icon: ClipboardCheck },
+  { id: 'remote', label: 'Control Móvil', icon: Smartphone },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -150,7 +152,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Navigation Links */}
         <nav className="p-3 space-y-1" aria-label="Secciones del automatizador">
           {NAV_ITEMS.filter(
-            (item) => !operatorLocked || item.id === 'master' || item.id === 'schedule' || item.id === 'asrun'
+            (item) =>
+              !operatorLocked ||
+              item.id === 'master' ||
+              item.id === 'schedule' ||
+              item.id === 'asrun' ||
+              item.id === 'remote'
           ).map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;

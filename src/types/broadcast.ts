@@ -267,6 +267,62 @@ export interface AsRunLogEntry {
   notes: string;
 }
 
+export type RemoteCommandAction =
+  | 'PLAY_PAUSE'
+  | 'SYNC_WALL_CLOCK'
+  | 'TAKE_NEXT'
+  | 'TAKE_BLOCK'
+  | 'TRIGGER_AD_BREAK'
+  | 'RESUME_PROGRAM'
+  | 'TOGGLE_LOGO'
+  | 'TOGGLE_AUTO_FOLLOW'
+  | 'EMERGENCY'
+  | 'REQUEST_REFRESH';
+
+export type RemoteCommandStatus = 'pending' | 'executed' | 'failed' | 'expired';
+
+export interface RemoteLiveStatus {
+  ownerId: string;
+  stationName: string;
+  hostActive: boolean;
+  vmixConnected: boolean;
+  isRunning: boolean;
+  autoFollow: boolean;
+  overlayActive: boolean;
+  emergencyActive: boolean;
+  isAdBreak: boolean;
+  dateKey: string;
+  currentBlockId: string;
+  currentTitle: string;
+  currentSubtitle: string;
+  currentDurationSec: number;
+  currentElapsedSec: number;
+  elapsedAnchorMs: number;
+  nextBlockId: string;
+  nextTitle: string;
+  nextStartTime: string;
+  adPodName: string;
+  adSpotLabel: string;
+  lastError: string;
+  lastAckCommandId: string;
+  lastAckMessage: string;
+  bgClockEnabled: boolean;
+  virtualNowTitle: string;
+  virtualNowElapsedSec: number;
+  updatedAtMs?: number;
+}
+
+export interface RemoteCommand {
+  id: string;
+  ownerId: string;
+  action: RemoteCommandAction;
+  targetId: string;
+  label: string;
+  status: RemoteCommandStatus;
+  resultMessage: string;
+  createdAtClientMs: number;
+}
+
 export type AppSection =
   | 'master'
   | 'schedule'
@@ -275,6 +331,7 @@ export type AppSection =
   | 'series'
   | 'playlists'
   | 'media'
-  | 'asrun';
+  | 'asrun'
+  | 'remote';
 
 
