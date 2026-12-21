@@ -1,5 +1,4 @@
 import { ScheduleDay, VmixConfig, VmixTransitionType } from '../types/broadcast';
-import { buildStandaloneOverlayHtml } from './standaloneOverlayHtml';
 
 export interface VmixTitleField {
   index: number;
@@ -852,54 +851,11 @@ export function generateWindowsStartupBat(appUrl: string): string {
  * browser can command vMix on 127.0.0.1:8088 or LAN without CORS/mixed-content blocks.
  */
 export function generateVmixBridgeScript(): string {
-  const overlaysJson = JSON.stringify({
-    now: buildStandaloneOverlayHtml('now'),
-    next: buildStandaloneOverlayHtml('next'),
-    all: buildStandaloneOverlayHtml('all'),
-  });
-
-  return `// Puente Local vMix + Overlays HTML5 + XAML/PNG + Data Sources para CanalFlow (Node.js 18+)
+  return `// Puente Local vMix para CanalFlow (Node.js 18+)
 // Ejecutar en la PC con vMix: node vmix-bridge.mjs
 import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OVERLAY_ASSETS_DIR = path.join(__dirname, 'canalflow-overlays');
 const BRIDGE_PORT = 8090;
-const OVERLAY_HTML = ${overlaysJson};
-
-try {
-  fs.mkdirSync(OVERLAY_ASSETS_DIR, { recursive: true });
-} catch {}
-
-let liveGraphicsState = {
-  config: null,
-  snapshot: null,
-  updatedAtMs: 0,
-};
-
-function safeFilename(name, fallback, allowedExt) {
-  const base = String(name || fallback).replace(/[^a-zA-Z0-9._-]/g, '_');
-  return base.toLowerCase().endsWith(allowedExt) ? base : fallback;
-}
-
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (chunk) => {
-      data += chunk;
-      if (data.length > 2 * 1024 * 1024) {
-        reject(new Error('Payload demasiado grande'));
-        req.destroy();
-      }
-    });
-    req.on('end', () => resolve(data));
-    req.on('error', reject);
-  });
-}
 
 function decodeXml(text) {
   return String(text || '')
@@ -955,82 +911,6 @@ const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', \`http://127.0.0.1:\${BRIDGE_PORT}\`);
     const pathname = reqUrl.pathname;
 
-    // Standalone transparent HTML5 overlays for vMix Web Browser Input
-    if (pathname === '/overlay' || pathname.startsWith('/overlay/')) {
-      const mode = pathname.replace('/overlay/', '').replace('/overlay', '') || 'all';
-      const html = OVERLAY_HTML[mode] || OVERLAY_HTML.all;
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(html);
-      return;
-    }
-
-    // Live graphics state sync (POST from CanalFlow app, GET from vMix Browser Input)
-    if (pathname === '/api/graphics/state') {
-      if (req.method === 'POST') {
-        const raw = await readBody(req);
-        const body = raw ? JSON.parse(raw) : {};
-        if (body && typeof body === 'object') {
-          if (body.config && typeof body.config === 'object') liveGraphicsState.config = body.config;
-          if (body.snapshot && typeof body.snapshot === 'object') liveGraphicsState.snapshot = body.snapshot;
-          liveGraphicsState.updatedAtMs = Date.now();
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, updatedAtMs: liveGraphicsState.updatedAtMs }));
-        return;
-      }
-      res.writeHead(200, {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-      });
-      res.end(JSON.stringify({ ok: true, ...liveGraphicsState }));
-      return;
-    }
-
-    // Save native vMix XAML title to disk on the vMix PC (100% transparent, zero browser input)
-    if (pathname.startsWith('/api/graphics/save-xaml/') && req.method === 'POST') {
-      const mode = pathname.replace('/api/graphics/save-xaml/', '').trim().toLowerCase();
-      const raw = await readBody(req);
-      const body = raw ? JSON.parse(raw) : {};
-      const content = String(body.content || '');
-      if (!content) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Contenido XAML vacío' }));
-        return;
-      }
-      fs.mkdirSync(OVERLAY_ASSETS_DIR, { recursive: true });
-      const fileName = safeFilename(body.filename, \`CanalFlow_\${mode || 'title'}.xaml\`, '.xaml');
-      const filePath = path.join(OVERLAY_ASSETS_DIR, fileName);
-      fs.writeFileSync(filePath, content, 'utf8');
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, filePath }));
-      return;
-    }
-
-    // Save 1920x1080 RGBA transparent PNG overlay to disk on the vMix PC
-    if (pathname.startsWith('/api/graphics/save-png/') && req.method === 'POST') {
-      const mode = pathname.replace('/api/graphics/save-png/', '').trim().toLowerCase();
-      const raw = await readBody(req);
-      const body = raw ? JSON.parse(raw) : {};
-      const dataUrl = String(body.dataUrl || '');
-      const b64 = dataUrl.replace(/^data:image\\/png;base64,/i, '');
-      if (!b64) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Imagen PNG vacía' }));
-        return;
-      }
-      fs.mkdirSync(OVERLAY_ASSETS_DIR, { recursive: true });
-      const fileName = safeFilename(body.filename, \`CanalFlow_\${mode || 'overlay'}.png\`, '.png');
-      const filePath = path.join(OVERLAY_ASSETS_DIR, fileName);
-      fs.writeFileSync(filePath, Buffer.from(b64, 'base64'));
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, filePath }));
-      return;
-    }
-
-
     // Local RSS proxy (zero CORS issues for Catholic news feeds)
     if (pathname === '/api/rss') {
       const target = (reqUrl.searchParams.get('url') || '').trim();
@@ -1063,9 +943,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         ok: true,
-        service: 'CanalFlow vMix Bridge + Rótulos XAML/PNG/HTML',
-        assetsDir: OVERLAY_ASSETS_DIR,
-        overlays: ['now', 'next', 'all'],
+        service: 'CanalFlow vMix Bridge',
       }));
       return;
     }
@@ -1090,10 +968,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(BRIDGE_PORT, '127.0.0.1', () => {
-  console.log(\`[CanalFlow Bridge] API vMix:    http://127.0.0.1:\${BRIDGE_PORT}/vmix\`);
-  console.log(\`[CanalFlow Bridge] Rótulos TV:  http://127.0.0.1:\${BRIDGE_PORT}/overlay/now\`);
-  console.log(\`                                http://127.0.0.1:\${BRIDGE_PORT}/overlay/next\`);
-  console.log(\`                                http://127.0.0.1:\${BRIDGE_PORT}/overlay/all\`);
+  console.log(\`[CanalFlow Bridge] API vMix: http://127.0.0.1:\${BRIDGE_PORT}/vmix\`);
 });
 `;
 }

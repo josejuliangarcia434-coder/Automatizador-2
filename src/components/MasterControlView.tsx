@@ -25,6 +25,7 @@ import {
   VmixCommandLog,
   VmixConfig,
 } from '../types/broadcast';
+import { BackgroundClockPrefs, VirtualScheduleState } from '../hooks/usePlayoutEngine';
 import {
   computeBlockEndTimeWithAds,
   computeBlockTotalDurationWithAds,
@@ -66,12 +67,11 @@ interface MasterControlViewProps {
   onSelectDateKey: (dateKey: string) => void;
   onScrubPosition: (sec: number) => void;
   onOpenInstantDay?: () => void;
-  nowOverlayVisible?: boolean;
-  nextOverlayVisible?: boolean;
-  nowOverlayChannel?: number;
-  nextOverlayChannel?: number;
-  onToggleNowOverlay?: () => void;
-  onToggleNextOverlay?: () => void;
+  virtualNow?: VirtualScheduleState;
+  bgClockPrefs?: BackgroundClockPrefs;
+  vmixConnected?: boolean;
+  onUpdateBgClockPrefs?: (patch: Partial<BackgroundClockPrefs>) => void;
+  onSyncToWallClockNow?: () => void;
 }
 
 interface PreflightIssue {
@@ -110,12 +110,11 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   onSelectDateKey,
   onScrubPosition,
   onOpenInstantDay,
-  nowOverlayVisible,
-  nextOverlayVisible,
-  nowOverlayChannel = 4,
-  nextOverlayChannel = 5,
-  onToggleNowOverlay,
-  onToggleNextOverlay,
+  virtualNow,
+  bgClockPrefs,
+  vmixConnected,
+  onUpdateBgClockPrefs,
+  onSyncToWallClockNow,
 }) => {
   const [selectedAdPodId, setSelectedAdPodId] = useState<string>(adPods[0]?.id || '');
   const [showLogs, setShowLogs] = useState(false);
@@ -286,34 +285,6 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             Logo C{vmixConfig.overlayChannel}: {playout.overlayActive ? 'ON' : 'OFF'}
           </button>
 
-          {onToggleNowOverlay && (
-            <button
-              type="button"
-              onClick={onToggleNowOverlay}
-              className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                nowOverlayVisible
-                  ? 'bg-amber-950/50 border-amber-600/70 text-amber-200'
-                  : 'bg-[#111827] border-slate-700 text-slate-300 hover:text-white'
-              }`}
-            >
-              Estás viendo C{nowOverlayChannel}: {nowOverlayVisible ? 'ON' : 'OFF'}
-            </button>
-          )}
-
-          {onToggleNextOverlay && (
-            <button
-              type="button"
-              onClick={onToggleNextOverlay}
-              className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                nextOverlayVisible
-                  ? 'bg-emerald-950/50 border-emerald-600/70 text-emerald-200'
-                  : 'bg-[#111827] border-slate-700 text-slate-300 hover:text-white'
-              }`}
-            >
-              Siguiente C{nextOverlayChannel}: {nextOverlayVisible ? 'ON' : 'OFF'}
-            </button>
-          )}
-
           <button
             type="button"
             onClick={onToggleAutoFollow}
@@ -413,6 +384,85 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
       {playout.lastError && (
         <div className="bg-red-950/40 border border-red-700/70 rounded-lg px-4 py-2.5 text-xs text-red-200 flex items-center justify-between gap-3">
           <span>Aviso vMix: {playout.lastError}</span>
+        </div>
+      )}
+
+      {/* Background Independent Schedule Clock Panel */}
+      {virtualNow && bgClockPrefs && onUpdateBgClockPrefs && onSyncToWallClockNow && (
+        <div className="bg-[#111827] border border-slate-800 rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Clock className={`w-3.5 h-3.5 shrink-0 ${bgClockPrefs.enabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+              <span className="font-semibold text-white">
+                Parrilla en Segundo Plano: {bgClockPrefs.enabled ? 'Activa' : 'Inactiva'}
+              </span>
+              <span className="font-mono text-slate-400 tabular-nums">
+                ({virtualNow.wallTimeStr})
+              </span>
+              {!vmixConnected && vmixConfig.connectionMode !== 'simulator' && (
+                <span className="text-amber-300 text-[11px]">
+                  · vMix desconectado (0 órdenes enviadas)
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-slate-300 truncate">
+              {virtualNow.block ? (
+                <>
+                  Corresponde ahora:{' '}
+                  <strong className="text-white font-medium">{virtualNow.block.title}</strong>{' '}
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    (+{secondsToTimecode(virtualNow.elapsedSec)})
+                  </span>
+                  {virtualNow.nextBlock && (
+                    <span className="text-slate-400">
+                      {' '}· Sigue {virtualNow.nextBlock.title} ({virtualNow.nextBlock.startTime.slice(0, 5)})
+                    </span>
+                  )}
+                </>
+              ) : virtualNow.isWaitingForFirst && virtualNow.nextBlock ? (
+                <>
+                  En espera del primer programa de hoy:{' '}
+                  <strong className="text-white font-medium">{virtualNow.nextBlock.title}</strong> a las{' '}
+                  <span className="font-mono text-amber-300">{virtualNow.nextBlock.startTime.slice(0, 5)}</span>
+                </>
+              ) : virtualNow.dayEnded ? (
+                <span className="text-slate-400">La programación de hoy ya finalizó según la hora actual.</span>
+              ) : (
+                <span className="text-slate-400">No hay bloques programados para la fecha actual ({virtualNow.dateKey}).</span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={bgClockPrefs.enabled}
+                onChange={(e) => onUpdateBgClockPrefs({ enabled: e.target.checked })}
+                className="accent-emerald-500 rounded"
+              />
+              Correr en fondo
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={bgClockPrefs.autoSyncOnReconnect}
+                disabled={!bgClockPrefs.enabled}
+                onChange={(e) => onUpdateBgClockPrefs({ autoSyncOnReconnect: e.target.checked })}
+                className="accent-emerald-500 rounded disabled:opacity-40"
+              />
+              Entrar al reconectar vMix
+            </label>
+            <button
+              type="button"
+              disabled={!virtualNow.block}
+              onClick={onSyncToWallClockNow}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Entrar en Horario Actual
+            </button>
+          </div>
         </div>
       )}
 

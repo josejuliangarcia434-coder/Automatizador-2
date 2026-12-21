@@ -205,27 +205,6 @@ function buildLocalPreviewUrl(filePath) {
   return `http://127.0.0.1:${STATIC_PORT}/__local_media?path=${encodeURIComponent(filePath)}`;
 }
 
-let liveGraphicsState = {
-  config: null,
-  snapshot: null,
-  updatedAtMs: 0,
-};
-
-function readHttpBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (chunk) => {
-      data += chunk;
-      if (data.length > 2 * 1024 * 1024) {
-        reject(new Error('Payload too large'));
-        req.destroy();
-      }
-    });
-    req.on('end', () => resolve(data));
-    req.on('error', reject);
-  });
-}
-
 function decodeXmlBasic(text) {
   return String(text || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1')
@@ -265,141 +244,11 @@ function parseRssXmlBasic(xml, fallbackSource, maxItems) {
   return items;
 }
 
-function buildDesktopOverlayHtml(mode) {
-  const safeMode = mode === 'now' || mode === 'next' ? mode : 'all';
-  return `<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8" />
-<title>CanalFlow Rótulos - ${safeMode}</title>
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  :root, html, body { width: 100%; height: 100%; overflow: hidden; background: none !important; background-color: rgba(0, 0, 0, 0) !important; color-scheme: light !important; font-family: "Segoe UI", system-ui, Arial, sans-serif; user-select: none; }
-  .stage { position: fixed; inset: 0; overflow: hidden; pointer-events: none; background: transparent !important; }
-  .card { position: absolute; display: flex; align-items: stretch; border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,0.16); box-shadow: 0 12px 32px rgba(0,0,0,0.45); opacity: 0; transform: translateY(18px); transition: opacity 0.35s ease, transform 0.35s ease; }
-  .card.visible { opacity: 1; transform: translateY(0); }
-  .card-bar { width: 8px; flex-shrink: 0; }
-  .card-body { padding: 14px 26px; min-width: 320px; max-width: 820px; }
-  .card-kicker { font-size: 13px; font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-  .card-time { font-family: Consolas, monospace; font-size: 13px; font-weight: 700; color: #fff; background: rgba(255,255,255,0.14); padding: 2px 8px; border-radius: 4px; }
-  .card-title { font-size: 30px; font-weight: 800; line-height: 1.15; margin-top: 3px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .card-sub { font-size: 16px; color: rgba(226,232,240,0.9); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #nowCard { left: 48px; bottom: 56px; }
-  #nextCard { ${safeMode === 'next' ? 'left: 48px; bottom: 56px;' : 'right: 48px; bottom: 56px;'} }
-</style>
-</head>
-<body>
-<div class="stage">
-  <div id="nowCard" class="card" style="background:rgba(11,18,32,0.92);"><div id="nowBar" class="card-bar" style="background:#D97706;"></div><div class="card-body"><div id="nowKicker" class="card-kicker" style="color:#D97706;">ESTÁS VIENDO</div><div id="nowTitle" class="card-title"></div><div id="nowSub" class="card-sub"></div></div></div>
-  <div id="nextCard" class="card" style="background:rgba(11,18,32,0.92);"><div class="card-bar" style="background:#10B981;"></div><div class="card-body"><div class="card-kicker" style="color:#34D399;"><span id="nextLabel">A CONTINUACIÓN</span><span id="nextTime" class="card-time" style="display:none;"></span></div><div id="nextTitle" class="card-title"></div><div id="nextSub" class="card-sub"></div></div></div>
-</div>
-<script>
-(function(){
-  const MODE=${JSON.stringify(safeMode)};
-  const elNow=document.getElementById('nowCard'),elNowBar=document.getElementById('nowBar'),elNowKicker=document.getElementById('nowKicker'),elNowTitle=document.getElementById('nowTitle'),elNowSub=document.getElementById('nowSub');
-  const elNext=document.getElementById('nextCard'),elNextLabel=document.getElementById('nextLabel'),elNextTime=document.getElementById('nextTime'),elNextTitle=document.getElementById('nextTitle'),elNextSub=document.getElementById('nextSub');
-  function hexAlpha(hex,a){if(!hex||!/^#[0-9a-f]{6}$/i.test(hex))return 'rgba(11,18,32,'+a+')';return 'rgba('+parseInt(hex.slice(1,3),16)+','+parseInt(hex.slice(3,5),16)+','+parseInt(hex.slice(5,7),16)+','+a+')';}
-  const params=new URLSearchParams(window.location.search);
-  const urlBg=(params.get('bg')||'').toLowerCase();
-  function applyKeyBackground(keyMode){
-    const chosen=urlBg==='green'||urlBg==='blue'||urlBg==='transparent'?urlBg:(keyMode||'transparent');
-    const bgVal=chosen==='green'?'#00FF00':(chosen==='blue'?'#0000FF':'rgba(0,0,0,0)');
-    document.documentElement.style.setProperty('background-color',bgVal,'important');
-    document.body.style.setProperty('background-color',bgVal,'important');
-  }
-  applyKeyBackground('transparent');
-  function apply(p){
-    const cfg=(p&&p.config)||{},live=(p&&p.snapshot)||{};
-    applyKeyBackground(cfg.overlayKeyMode);
-    const bg=cfg.bgColor||'#0B1220',accent=cfg.accentColor||'#D97706',txt=cfg.textColor||'#F8FAFC';
-    const pref=(cfg.showStationBadge!==false&&live.stationName)?String(live.stationName).split('·')[0].trim()+' · ':'';
-    elNow.style.background=hexAlpha(bg,0.92);elNowBar.style.background=accent;elNowKicker.style.color=accent;
-    elNowKicker.textContent=pref+(cfg.nowPlayingLabel||'ESTÁS VIENDO');elNowTitle.style.color=txt;elNowTitle.textContent=live.nowTitle||live.stationName||'En emisión';
-    elNowSub.textContent=live.nowSubtitle||'';elNowSub.style.display=live.nowSubtitle?'block':'none';
-    elNow.classList.toggle('visible',(MODE==='now'||MODE==='all')&&Boolean(live.nowVisible&&live.nowTitle&&!live.isAdBreak));
-    elNext.style.background=hexAlpha(bg,0.92);elNextLabel.textContent=cfg.upNextLabel||'A CONTINUACIÓN';elNextTitle.style.color=txt;elNextTitle.textContent=live.nextTitle||'';
-    elNextSub.textContent=live.nextSubtitle||'';elNextSub.style.display=live.nextSubtitle?'block':'none';
-    const nt=live.nextStartTime?String(live.nextStartTime).slice(0,5):'';elNextTime.textContent=nt;elNextTime.style.display=nt?'inline-block':'none';
-    elNext.classList.toggle('visible',(MODE==='next'||MODE==='all')&&Boolean(live.nextVisible&&live.nextTitle&&!live.isAdBreak));
-  }
-  async function poll(){try{const r=await fetch('/api/graphics/state',{cache:'no-store'});if(r.ok){apply(await r.json());return;}}catch(_){}apply(null);}
-  apply(null);poll();setInterval(poll,1000);
-})();
-</script>
-</body>
-</html>`;
-}
-
 async function handleSharedGraphicsAndRss(req, res, reqUrl) {
   const pathname = reqUrl.pathname;
   if (pathname === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
-    return true;
-  }
-  if (pathname === '/overlay' || pathname.startsWith('/overlay/')) {
-    const mode = pathname.replace('/overlay/', '').replace('/overlay', '') || 'all';
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(buildDesktopOverlayHtml(mode));
-    return true;
-  }
-  if (pathname === '/api/graphics/state') {
-    if (req.method === 'POST') {
-      const raw = await readHttpBody(req);
-      const body = raw ? JSON.parse(raw) : {};
-      if (body && typeof body === 'object') {
-        if (body.config && typeof body.config === 'object') liveGraphicsState.config = body.config;
-        if (body.snapshot && typeof body.snapshot === 'object') liveGraphicsState.snapshot = body.snapshot;
-        liveGraphicsState.updatedAtMs = Date.now();
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, updatedAtMs: liveGraphicsState.updatedAtMs }));
-      return true;
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ok: true, ...liveGraphicsState }));
-    return true;
-  }
-  const safeAssetName = (name, fallback, allowedExt) => {
-    const base = String(name || fallback).replace(/[^a-zA-Z0-9._-]/g, '_');
-    return base.toLowerCase().endsWith(allowedExt) ? base : fallback;
-  };
-
-  const getOverlayAssetsDir = () => {
-    const dir = path.join(app.getPath('userData'), 'canalflow-overlays');
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
-  };
-  if (pathname.startsWith('/api/graphics/save-xaml/') && req.method === 'POST') {
-    const mode = pathname.replace('/api/graphics/save-xaml/', '').trim().toLowerCase();
-    const raw = await readHttpBody(req);
-    const body = raw ? JSON.parse(raw) : {};
-    const content = String(body.content || '');
-    if (!content) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: 'Contenido XAML vacío' }));
-      return true;
-    }
-    const filePath = path.join(getOverlayAssetsDir(), safeAssetName(body.filename, `CanalFlow_${mode || 'title'}.xaml`, '.xaml'));
-    fs.writeFileSync(filePath, content, 'utf8');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, filePath }));
-    return true;
-  }
-  if (pathname.startsWith('/api/graphics/save-png/') && req.method === 'POST') {
-    const mode = pathname.replace('/api/graphics/save-png/', '').trim().toLowerCase();
-    const raw = await readHttpBody(req);
-    const body = raw ? JSON.parse(raw) : {};
-    const b64 = String(body.dataUrl || '').replace(/^data:image\/png;base64,/i, '');
-    if (!b64) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: 'Imagen PNG vacía' }));
-      return true;
-    }
-    const filePath = path.join(getOverlayAssetsDir(), safeAssetName(body.filename, `CanalFlow_${mode || 'overlay'}.png`, '.png'));
-    fs.writeFileSync(filePath, Buffer.from(b64, 'base64'));
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, filePath }));
     return true;
   }
 
@@ -564,7 +413,7 @@ function startVmixBridgeServer() {
 
         if (reqUrl.pathname !== '/vmix') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, service: 'CanalFlow Embedded vMix Bridge + Overlays' }));
+          res.end(JSON.stringify({ ok: true, service: 'CanalFlow Embedded vMix Bridge' }));
           return;
         }
 

@@ -267,79 +267,10 @@ export interface AsRunLogEntry {
   notes: string;
 }
 
-export type CustomTitlePosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
-
-export interface CustomOverlayTitle {
-  id: string;
-  badge: string;
-  title: string;
-  subtitle: string;
-  overlayChannel: number;
-  inputNumber: number;
-  vmixTitleField: string;
-  vmixProgramField: string;
-  vmixSubtitleField?: string;
-  accentColor: string;
-  position: CustomTitlePosition;
-  visible: boolean;
-}
-
-export interface OverlayGraphicsConfig {
-  // Visual theme shared by "Estás viendo" and "A continuación"
-  bgColor: string;
-  accentColor: string;
-  textColor: string;
-  showStationBadge: boolean;
-  overlayKeyMode?: 'transparent' | 'green' | 'blue';
-  // "Estás viendo" overlay (Channels 1 & 2 reserved for Logo / Live Titles)
-  nowPlayingOverlayChannel: number;
-  nowPlayingOverlayInputNumber: number;
-  nowPlayingLabel: string;
-  nowPlayingCustomTitle?: string;
-  nowPlayingCustomSubtitle?: string;
-  nowPlayingAutoShow: boolean;
-  nowPlayingDurationSec: number; // 0 = siempre visible
-  nowPlayingRepeatMin: number; // 0 = solo al inicio, >0 = repetir cada N minutos
-  nowPlayingVmixTitleField: string;
-  nowPlayingVmixProgramField: string;
-  // "A continuación" overlay
-  upNextOverlayChannel: number;
-  upNextOverlayInputNumber: number;
-  upNextLabel: string;
-  upNextCustomTitle?: string;
-  upNextCustomSubtitle?: string;
-  upNextCustomTime?: string;
-  upNextAutoShow: boolean;
-  upNextLeadSec: number; // Seconds before block end to trigger "A continuación"
-  upNextDurationSec: number;
-  upNextVmixTitleField: string;
-  upNextVmixProgramField: string;
-  upNextVmixTimeField: string;
-  // Extra user-defined custom lower-thirds / titles
-  customTitles?: CustomOverlayTitle[];
-}
-
-export interface GraphicsLiveSnapshot {
-  stationName: string;
-  isOnAir: boolean;
-  isAdBreak: boolean;
-  nowTitle: string;
-  nowSubtitle: string;
-  nowStartTime: string;
-  nextTitle: string;
-  nextSubtitle: string;
-  nextStartTime: string;
-  nowVisible: boolean;
-  nextVisible: boolean;
-  customTitles?: CustomOverlayTitle[];
-  updatedAtMs: number;
-}
-
 export type AppSection =
   | 'master'
   | 'schedule'
   | 'generator'
-  | 'graphics'
   | 'ads'
   | 'series'
   | 'playlists'

@@ -32,6 +32,120 @@ import { selectTrafficSpotsForBreak, TrafficConfig } from '../utils/trafficConfi
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
+const BG_CLOCK_STORAGE_KEY = 'canalflow_bg_schedule_v1';
+
+export interface BackgroundClockPrefs {
+  enabled: boolean;
+  autoSyncOnReconnect: boolean;
+}
+
+export interface VirtualScheduleState {
+  dateKey: string;
+  block: ScheduleBlock | null;
+  nextBlock: ScheduleBlock | null;
+  elapsedSec: number;
+  remainingSec: number;
+  isWaitingForFirst: boolean;
+  dayEnded: boolean;
+  wallTimeStr: string;
+}
+
+function loadBackgroundClockPrefs(): BackgroundClockPrefs {
+  try {
+    const raw = localStorage.getItem(BG_CLOCK_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<BackgroundClockPrefs>;
+      return {
+        enabled: parsed.enabled !== false,
+        autoSyncOnReconnect: parsed.autoSyncOnReconnect !== false,
+      };
+    }
+  } catch {
+    // Ignore
+  }
+  return { enabled: true, autoSyncOnReconnect: true };
+}
+
+function computeVirtualSchedule(
+  wallDate: Date,
+  scheduleDays: ScheduleDay[]
+): VirtualScheduleState {
+  const dateKey = getDateKey(wallDate);
+  const wallSecOfDay =
+    wallDate.getHours() * 3600 + wallDate.getMinutes() * 60 + wallDate.getSeconds();
+  const wallTimeStr = `${pad2(wallDate.getHours())}:${pad2(wallDate.getMinutes())}:${pad2(wallDate.getSeconds())}`;
+
+  const day = scheduleDays.find((d) => d.dateKey === dateKey);
+  if (!day || day.blocks.length === 0) {
+    return {
+      dateKey,
+      block: null,
+      nextBlock: null,
+      elapsedSec: 0,
+      remainingSec: 0,
+      isWaitingForFirst: false,
+      dayEnded: false,
+      wallTimeStr,
+    };
+  }
+
+  const sorted = [...day.blocks].sort(
+    (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
+  );
+
+  const firstStart = timecodeToSeconds(sorted[0].startTime);
+  if (wallSecOfDay < firstStart) {
+    return {
+      dateKey,
+      block: null,
+      nextBlock: sorted[0],
+      elapsedSec: 0,
+      remainingSec: Math.max(0, firstStart - wallSecOfDay),
+      isWaitingForFirst: true,
+      dayEnded: false,
+      wallTimeStr,
+    };
+  }
+
+  for (let i = 0; i < sorted.length; i++) {
+    const blk = sorted[i];
+    const startSec = timecodeToSeconds(blk.startTime);
+    const nextBlk = sorted[i + 1] || null;
+    const slotEnd = nextBlk
+      ? Math.max(startSec + 1, timecodeToSeconds(nextBlk.startTime))
+      : startSec + Math.max(1, blk.durationSec);
+
+    if (wallSecOfDay >= startSec && wallSecOfDay < slotEnd) {
+      const rawElapsed = Math.max(0, wallSecOfDay - startSec);
+      const clampedElapsed =
+        blk.sourceType === 'live'
+          ? 0
+          : Math.max(0, Math.min(Math.max(0, blk.durationSec - 1), rawElapsed));
+      const remainingSec = Math.max(0, slotEnd - wallSecOfDay);
+      return {
+        dateKey,
+        block: blk,
+        nextBlock: nextBlk,
+        elapsedSec: clampedElapsed,
+        remainingSec,
+        isWaitingForFirst: false,
+        dayEnded: false,
+        wallTimeStr,
+      };
+    }
+  }
+
+  return {
+    dateKey,
+    block: null,
+    nextBlock: null,
+    elapsedSec: 0,
+    remainingSec: 0,
+    isWaitingForFirst: false,
+    dayEnded: true,
+    wallTimeStr,
+  };
+}
 
 interface UsePlayoutEngineProps {
   scheduleDays: ScheduleDay[];
@@ -128,6 +242,7 @@ export function usePlayoutEngine({
   const [commandLogs, setCommandLogs] = useState<VmixCommandLog[]>([]);
   const [asRunLogs, setAsRunLogs] = useState<AsRunLogEntry[]>(loadAsRunLogs);
   const [playout, setPlayout] = useState<PlayoutState>(() => loadInitialPlayout(todayKey));
+  const [bgClockPrefs, setBgClockPrefs] = useState<BackgroundClockPrefs>(loadBackgroundClockPrefs);
 
   const triggeredFixedIdsRef = useRef<Set<string>>(new Set());
   const triggeredCueIdsRef = useRef<Set<string>>(new Set());
@@ -139,18 +254,40 @@ export function usePlayoutEngine({
   const adAdvanceLockRef = useRef(false);
   const resumeLockRef = useRef(false);
   const preloadLockRef = useRef(false);
+  const preloadAttemptedBlockIdRef = useRef<string | null>(null);
   const preloadedBlockRef = useRef<{ blockId: string; key: string; isManaged: boolean } | null>(null);
   const eofTriggeredBlockRef = useRef<string | null>(null);
   const autoBootFiredRef = useRef(false);
   const manualPauseRef = useRef(false);
+  const pollInFlightRef = useRef(false);
+  const pollBackoffSkipRef = useRef(0);
+  const prevVmixConnectedRef = useRef<boolean>(vmixConfig.connectionMode === 'simulator');
   const [autoStartWaiting, setAutoStartWaiting] = useState(false);
+  const vmixStatusRef = useRef(vmixStatus);
+  vmixStatusRef.current = vmixStatus;
   const vmixInputsRef = useRef(vmixStatus.inputs);
   vmixInputsRef.current = vmixStatus.inputs;
+  const vmixConfigRef = useRef(vmixConfig);
+  vmixConfigRef.current = vmixConfig;
   const playoutRef = useRef<PlayoutState>(playout);
   playoutRef.current = playout;
   const activeDayRef = useRef<ScheduleDay | null>(null);
   const currentBlockRef = useRef<ScheduleBlock | null>(null);
+  const nextBlockRef = useRef<ScheduleBlock | null>(null);
   const desktopAsRunLoadedRef = useRef(false);
+
+  // Persist background schedule clock preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(BG_CLOCK_STORAGE_KEY, JSON.stringify(bgClockPrefs));
+    } catch {
+      // Ignore quota
+    }
+  }, [bgClockPrefs]);
+
+  const updateBackgroundClockPrefs = useCallback((patch: Partial<BackgroundClockPrefs>) => {
+    setBgClockPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   // Persist playout state for reload resilience
   useEffect(() => {
@@ -231,6 +368,12 @@ export function usePlayoutEngine({
     }
     return null;
   }, [activeDay, currentBlock]);
+  nextBlockRef.current = nextBlock;
+
+  const virtualNow: VirtualScheduleState = useMemo(
+    () => computeVirtualSchedule(now, scheduleDays),
+    [now, scheduleDays]
+  );
 
   const appendLog = useCallback(
     (command: string, params: Record<string, string | number>, ok: boolean, detail: string) => {
@@ -308,7 +451,7 @@ export function usePlayoutEngine({
     return status;
   }, [appendLog, vmixConfig]);
 
-  // Continuous Bidirectional XML Polling when connected to real vMix
+  // Stable, non-overlapping XML polling when connected to real vMix
   useEffect(() => {
     if (vmixConfig.connectionMode === 'simulator') {
       setVmixStatus((prev) => ({
@@ -319,86 +462,108 @@ export function usePlayoutEngine({
       return;
     }
 
-    const intervalMs = Math.max(500, Math.min(10000, vmixConfig.pollIntervalMs || 1000));
-    const timer = setInterval(() => {
-      void (async () => {
-        const status = await fetchVmixStatus(vmixConfig);
-        setVmixStatus(status);
-        if (
-          status.connected &&
-          status.activeInput &&
-          playout.isRunning &&
-          !playout.interruptedProgram &&
-          !playout.emergencyActive
-        ) {
-          const activeInp = status.inputs.find((i) => i.number === status.activeInput);
-          const matchesCurrentBlock =
-            Boolean(currentBlock) &&
-            doesVmixInputMatchTarget(activeInp, {
-              managedKey: activeManagedKeyRef.current,
-              vmixInputName: currentBlock?.vmixInputName,
-              filePath: currentBlock?.filePath,
-              liveInputRef: currentBlock?.liveInputRef,
-            });
-          const isLiveBlock = currentBlock?.sourceType === 'live';
+    // Safe minimum 1500ms so we never flood vMix's HTTP server
+    const intervalMs = Math.max(1500, Math.min(10000, vmixConfig.pollIntervalMs || 2000));
+    pollBackoffSkipRef.current = 0;
 
-          if (matchesCurrentBlock && activeInp && !isLiveBlock && activeInp.positionMs > 0) {
-            // Real vMix End-of-File trigger scaled to polling interval so polls never skip the window
-            const eofWindowMs = Math.max(1200, Math.round(intervalMs * 1.5));
-            if (
-              vmixConfig.useVmixEndOfFileTrigger !== false &&
-              playout.autoFollow &&
-              activeInp.durationMs > 2500 &&
-              activeInp.positionMs > 1000 &&
-              activeInp.durationMs - activeInp.positionMs <= eofWindowMs &&
-              currentBlock &&
-              eofTriggeredBlockRef.current !== currentBlock.id
-            ) {
-              eofTriggeredBlockRef.current = currentBlock.id;
-              if (nextBlock) {
-                appendLog(
-                  'EOF_SYNC',
-                  { Input: `#${activeInp.number}`, restanteMs: Math.max(0, activeInp.durationMs - activeInp.positionMs) },
-                  true,
-                  `Fin real en vMix -> cambiando a ${nextBlock.title}`
-                );
-                void takeBlockOnAirRef.current?.(nextBlock, 0, 'AUTO');
-                return;
-              } else if (vmixConfig.autoFallbackToEmergency !== false) {
-                void triggerEmergencySlateRef.current?.('Fin real de escaleta en vMix');
-                return;
+    const timer = setInterval(() => {
+      if (pollInFlightRef.current) return;
+      if (pollBackoffSkipRef.current > 0) {
+        pollBackoffSkipRef.current -= 1;
+        return;
+      }
+
+      pollInFlightRef.current = true;
+      const cfg = vmixConfigRef.current;
+
+      void fetchVmixStatus(cfg)
+        .then((status) => {
+          setVmixStatus(status);
+          if (!status.connected) {
+            // Back off briefly while vMix is closed/unreachable instead of hammering the port
+            pollBackoffSkipRef.current = 2;
+            return;
+          }
+          pollBackoffSkipRef.current = 0;
+
+          const curPlayout = playoutRef.current;
+          const curBlock = currentBlockRef.current;
+          const nxtBlock = nextBlockRef.current;
+
+          if (
+            status.activeInput &&
+            curPlayout.isRunning &&
+            !curPlayout.interruptedProgram &&
+            !curPlayout.emergencyActive &&
+            curBlock
+          ) {
+            const activeInp = status.inputs.find((i) => i.number === status.activeInput);
+            const matchesCurrentBlock = doesVmixInputMatchTarget(activeInp, {
+              managedKey: activeManagedKeyRef.current,
+              vmixInputName: curBlock.vmixInputName,
+              filePath: curBlock.filePath,
+              liveInputRef: curBlock.liveInputRef,
+            });
+            const isLiveBlock = curBlock.sourceType === 'live';
+
+            if (matchesCurrentBlock && activeInp && !isLiveBlock && activeInp.positionMs > 0) {
+              const eofWindowMs = Math.max(1500, Math.round(intervalMs * 1.35));
+              if (
+                cfg.useVmixEndOfFileTrigger !== false &&
+                curPlayout.autoFollow &&
+                activeInp.durationMs > 2500 &&
+                activeInp.positionMs > 1000 &&
+                activeInp.durationMs - activeInp.positionMs <= eofWindowMs &&
+                eofTriggeredBlockRef.current !== curBlock.id
+              ) {
+                eofTriggeredBlockRef.current = curBlock.id;
+                if (nxtBlock) {
+                  appendLog(
+                    'EOF_SYNC',
+                    { Input: `#${activeInp.number}`, restanteMs: Math.max(0, activeInp.durationMs - activeInp.positionMs) },
+                    true,
+                    `Fin real en vMix -> cambiando a ${nxtBlock.title}`
+                  );
+                  void takeBlockOnAirRef.current?.(nxtBlock, 0, 'AUTO');
+                  return;
+                } else if (cfg.autoFallbackToEmergency !== false) {
+                  void triggerEmergencySlateRef.current?.('Fin real de escaleta en vMix');
+                  return;
+                }
+              }
+
+              if (activeInp.state === 'Running') {
+                const vmixSec = Math.floor(activeInp.positionMs / 1000);
+                setPlayout((prev) => {
+                  if (Math.abs(vmixSec - prev.elapsedSec) >= 3) {
+                    return {
+                      ...prev,
+                      elapsedSec: vmixSec,
+                      anchorElapsedSec: vmixSec,
+                      anchorTimestampMs: Date.now(),
+                    };
+                  }
+                  return prev;
+                });
               }
             }
-
-            if (activeInp.state === 'Running') {
-              const vmixSec = Math.floor(activeInp.positionMs / 1000);
-              setPlayout((prev) => {
-                if (Math.abs(vmixSec - prev.elapsedSec) >= 3) {
-                  return {
-                    ...prev,
-                    elapsedSec: vmixSec,
-                    anchorElapsedSec: vmixSec,
-                    anchorTimestampMs: Date.now(),
-                  };
-                }
-                return prev;
-              });
-            }
           }
-        }
-      })();
+        })
+        .finally(() => {
+          pollInFlightRef.current = false;
+        });
     }, intervalMs);
 
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+    };
   }, [
     appendLog,
-    currentBlock,
-    nextBlock,
-    playout.autoFollow,
-    playout.emergencyActive,
-    playout.interruptedProgram,
-    playout.isRunning,
-    vmixConfig,
+    vmixConfig.bridgeUrl,
+    vmixConfig.connectionMode,
+    vmixConfig.host,
+    vmixConfig.pollIntervalMs,
+    vmixConfig.port,
   ]);
 
   const toggleOverlay = useCallback(
@@ -480,6 +645,7 @@ export function usePlayoutEngine({
     ) => {
       manualPauseRef.current = false;
       eofTriggeredBlockRef.current = null;
+      preloadAttemptedBlockIdRef.current = null;
       const previousManagedKey = activeManagedKeyRef.current;
       const orphanAdKey = activeAdManagedKeyRef.current;
       activeAdManagedKeyRef.current = null;
@@ -717,6 +883,77 @@ export function usePlayoutEngine({
     scheduleDays,
     takeBlockOnAir,
     vmixConfig.autoStartBroadcastOnBoot,
+    vmixStatus.connected,
+  ]);
+
+  // One-click sync: jump vMix straight to the exact current wall-clock program & elapsed second
+  const syncToWallClockNow = useCallback(async () => {
+    const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+    if (!fresh.block) {
+      setPlayout((prev) => ({
+        ...prev,
+        dateKey: fresh.dateKey,
+        lastError: fresh.isWaitingForFirst
+          ? `La parrilla de hoy inicia a las ${fresh.nextBlock?.startTime || ''}.`
+          : fresh.dayEnded
+          ? 'La programación de hoy ya finalizó.'
+          : 'No hay programación cargada para la fecha actual.',
+      }));
+      return false;
+    }
+    manualPauseRef.current = false;
+    appendLog(
+      'BG_CLOCK_SYNC',
+      { block: fresh.block.title, offsetSec: fresh.elapsedSec },
+      true,
+      `Entrando en horario actual (${fresh.wallTimeStr} -> ${fresh.block.title} +${secondsToTimecode(fresh.elapsedSec)})`
+    );
+    await takeBlockOnAir(fresh.block, fresh.elapsedSec, 'AUTO', fresh.dateKey, true);
+    return true;
+  }, [appendLog, scheduleDays, takeBlockOnAir]);
+
+  // Auto-join exact wall-clock schedule when vMix reconnects (false -> true) if background clock is active
+  useEffect(() => {
+    const wasConnected = prevVmixConnectedRef.current;
+    const isNowConnected = vmixStatus.connected;
+    prevVmixConnectedRef.current = isNowConnected;
+
+    if (
+      wasConnected ||
+      !isNowConnected ||
+      vmixConfig.connectionMode === 'simulator' ||
+      !bgClockPrefs.enabled ||
+      !bgClockPrefs.autoSyncOnReconnect ||
+      manualPauseRef.current
+    ) {
+      return;
+    }
+
+    const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+    if (!fresh.block) return;
+
+    const cur = playoutRef.current;
+    const alreadyAligned =
+      cur.isRunning &&
+      cur.dateKey === fresh.dateKey &&
+      cur.currentBlockId === fresh.block.id &&
+      Math.abs(cur.elapsedSec - fresh.elapsedSec) <= 5;
+    if (alreadyAligned) return;
+
+    appendLog(
+      'BG_RECONNECT_SYNC',
+      { block: fresh.block.title, offsetSec: fresh.elapsedSec },
+      true,
+      `vMix reconectado -> entrando en horario actual (${fresh.block.title} +${secondsToTimecode(fresh.elapsedSec)})`
+    );
+    void takeBlockOnAir(fresh.block, fresh.elapsedSec, 'AUTO', fresh.dateKey, true);
+  }, [
+    appendLog,
+    bgClockPrefs.autoSyncOnReconnect,
+    bgClockPrefs.enabled,
+    scheduleDays,
+    takeBlockOnAir,
+    vmixConfig.connectionMode,
     vmixStatus.connected,
   ]);
 
@@ -1180,6 +1417,14 @@ export function usePlayoutEngine({
   }, [appendAsRun, appendLog, dispatchVmix, playout.interruptedProgram, vmixConfig]);
 
   const togglePlayPause = useCallback(async () => {
+    if (!playout.isRunning && bgClockPrefs.enabled) {
+      const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+      if (fresh.block && (!currentBlock || currentBlock.id !== fresh.block.id || playout.dateKey !== fresh.dateKey)) {
+        await syncToWallClockNow();
+        return;
+      }
+    }
+
     if (!currentBlock && activeDay?.blocks[0]) {
       await takeBlockOnAir(activeDay.blocks[0], 0, 'MANUAL');
       return;
@@ -1215,10 +1460,14 @@ export function usePlayoutEngine({
     }));
   }, [
     activeDay,
+    bgClockPrefs.enabled,
     currentBlock,
     dispatchVmix,
+    playout.dateKey,
     playout.interruptedProgram,
     playout.isRunning,
+    scheduleDays,
+    syncToWallClockNow,
     takeBlockOnAir,
     vmixConfig.adInputNumber,
   ]);
@@ -1226,6 +1475,8 @@ export function usePlayoutEngine({
   const setActiveDateKey = useCallback((dateKey: string) => {
     triggeredFixedIdsRef.current.clear();
     triggeredCueIdsRef.current.clear();
+    preloadAttemptedBlockIdRef.current = null;
+    preloadedBlockRef.current = null;
     setPlayout((prev) => ({
       ...prev,
       dateKey,
@@ -1383,7 +1634,7 @@ export function usePlayoutEngine({
 
         if (nextAdElapsed < activeAd.durationSec) {
           setPlayout((curr) =>
-            curr.interruptedProgram
+            curr.interruptedProgram && curr.interruptedProgram.currentAdElapsedSec !== nextAdElapsed
               ? {
                   ...curr,
                   interruptedProgram: {
@@ -1444,11 +1695,12 @@ export function usePlayoutEngine({
         return;
       }
 
-      // Preload upcoming file block into vMix Preview X seconds before end
+      // Preload upcoming file block into vMix Preview ONCE (never retry-loop on failure!)
       const preloadLeadSec = Math.max(5, Math.min(60, vmixConfig.preloadLeadSec ?? 12));
       const remainingBlockSec = activeBlk.durationSec - nextElapsed;
       if (
         vmixConfig.enablePreloadPreview !== false &&
+        vmixStatusRef.current.connected &&
         prev.autoFollow &&
         remainingBlockSec <= preloadLeadSec &&
         remainingBlockSec > 1 &&
@@ -1459,8 +1711,10 @@ export function usePlayoutEngine({
         if (
           following &&
           following.sourceType !== 'live' &&
-          preloadedBlockRef.current?.blockId !== following.id
+          preloadedBlockRef.current?.blockId !== following.id &&
+          preloadAttemptedBlockIdRef.current !== following.id
         ) {
+          preloadAttemptedBlockIdRef.current = following.id;
           preloadLockRef.current = true;
           void preloadVmixInputToPreview(
             vmixConfig,
@@ -1535,12 +1789,17 @@ export function usePlayoutEngine({
         return;
       }
 
-      setPlayout((curr) => ({
-        ...curr,
-        currentBlockId: activeBlk.id,
-        elapsedSec: nextElapsed,
-      }));
-    }, 500);
+      setPlayout((curr) => {
+        if (curr.currentBlockId === activeBlk.id && curr.elapsedSec === nextElapsed) {
+          return curr;
+        }
+        return {
+          ...curr,
+          currentBlockId: activeBlk.id,
+          elapsedSec: nextElapsed,
+        };
+      });
+    }, 1000);
 
     return () => clearInterval(timer);
   }, [
@@ -1563,6 +1822,10 @@ export function usePlayoutEngine({
     activeDay,
     currentBlock,
     nextBlock,
+    virtualNow,
+    bgClockPrefs,
+    updateBackgroundClockPrefs,
+    syncToWallClockNow,
     vmixStatus,
     commandLogs,
     asRunLogs,

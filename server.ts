@@ -4,7 +4,6 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
-import { buildStandaloneOverlayHtml } from './src/utils/standaloneOverlayHtml';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -141,57 +140,8 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  let liveGraphicsState: {
-    config: Record<string, unknown> | null;
-    snapshot: Record<string, unknown> | null;
-    updatedAtMs: number;
-  } = {
-    config: null,
-    snapshot: null,
-    updatedAtMs: 0,
-  };
-
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
-  });
-
-  app.options('/api/graphics/state', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    res.status(204).end();
-  });
-
-  app.get('/api/graphics/state', (_req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, ...liveGraphicsState });
-  });
-
-  app.post('/api/graphics/state', (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    const body = req.body as {
-      config?: Record<string, unknown> | null;
-      snapshot?: Record<string, unknown> | null;
-    } | null;
-    if (body && typeof body === 'object') {
-      if (body.config && typeof body.config === 'object') {
-        liveGraphicsState.config = body.config;
-      }
-      if (body.snapshot && typeof body.snapshot === 'object') {
-        liveGraphicsState.snapshot = body.snapshot;
-      }
-      liveGraphicsState.updatedAtMs = Date.now();
-    }
-    res.json({ ok: true, updatedAtMs: liveGraphicsState.updatedAtMs });
-  });
-
-  app.get('/overlay/:mode', (req, res) => {
-    const raw = String(req.params.mode || 'all').toLowerCase();
-    const mode = raw === 'now' || raw === 'next' ? raw : 'all';
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(buildStandaloneOverlayHtml(mode));
   });
 
 

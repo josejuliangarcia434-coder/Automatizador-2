@@ -1392,13 +1392,6 @@ export function useBroadcastStore() {
     } catch {
       // Ignore
     }
-    let graphicsCfg: Record<string, unknown> | null = null;
-    try {
-      const raw = localStorage.getItem('canalflow_graphics_overlays_v2');
-      if (raw) graphicsCfg = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      // Ignore
-    }
     let trafficCfg: Record<string, unknown> | null = null;
     try {
       const raw = localStorage.getItem('canalflow_traffic_config_v1');
@@ -1419,7 +1412,6 @@ export function useBroadcastStore() {
       scheduleDays,
       vmixConfig,
       localPrefs,
-      graphicsConfig: graphicsCfg,
       trafficConfig: trafficCfg,
     };
     return JSON.stringify(payload, null, 2);
@@ -1440,7 +1432,6 @@ export function useBroadcastStore() {
       try {
         const parsed = JSON.parse(rawJson) as Partial<LocalWorkspaceSnapshot> & {
           localPrefs?: Record<string, unknown>;
-          graphicsConfig?: Record<string, unknown>;
           trafficConfig?: Record<string, unknown>;
         };
         if (!parsed || !Array.isArray(parsed.mediaItems) || !parsed.vmixConfig) {
@@ -1464,13 +1455,6 @@ export function useBroadcastStore() {
         if (parsed.localPrefs && typeof parsed.localPrefs === 'object') {
           try {
             localStorage.setItem('canalflow_local_broadcast_prefs_v1', JSON.stringify(parsed.localPrefs));
-          } catch {
-            // Ignore
-          }
-        }
-        if (parsed.graphicsConfig && typeof parsed.graphicsConfig === 'object') {
-          try {
-            localStorage.setItem('canalflow_graphics_overlays_v2', JSON.stringify(parsed.graphicsConfig));
           } catch {
             // Ignore
           }
