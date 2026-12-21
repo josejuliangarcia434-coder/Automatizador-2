@@ -15,6 +15,8 @@ import { RemoteHostLogEntry } from '../hooks/useRemoteControl';
 
 interface RemoteSetupViewProps {
   isCloudActive: boolean;
+  userUid?: string | null;
+  userEmail?: string | null;
   userDisplayName?: string | null;
   enabled: boolean;
   onToggleEnabled: (next: boolean) => void;
@@ -55,6 +57,8 @@ function getDefaultRemoteUrl(): string {
 
 export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
   isCloudActive,
+  userUid,
+  userEmail,
   userDisplayName,
   enabled,
   onToggleEnabled,
@@ -68,6 +72,19 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
   const [remoteUrl, setRemoteUrl] = useState<string>(() => getDefaultRemoteUrl());
   const [editingUrl, setEditingUrl] = useState(false);
   const [urlDraft, setUrlDraft] = useState(remoteUrl);
+
+  const effectiveRemoteUrl = useMemo(() => {
+    const cleanBase = remoteUrl.trim();
+    if (!cleanBase || !userUid || !isCloudActive) return cleanBase;
+    try {
+      const parsed = new URL(cleanBase);
+      parsed.searchParams.set('remote', '1');
+      parsed.searchParams.set('pair', userUid.slice(0, 12));
+      return parsed.toString();
+    } catch {
+      return cleanBase;
+    }
+  }, [isCloudActive, remoteUrl, userUid]);
 
   const isLocalDetected = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -99,7 +116,7 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(remoteUrl);
+      await navigator.clipboard.writeText(effectiveRemoteUrl);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -162,7 +179,7 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
         {/* QR & Pairing Card */}
         <div className="md:col-span-5 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col items-center text-center space-y-4">
           <div className="bg-white p-3 rounded-xl">
-            <QRCodeSVG value={remoteUrl || `${DEFAULT_PUBLIC_REMOTE_BASE}?remote=1`} size={168} />
+            <QRCodeSVG value={effectiveRemoteUrl || `${DEFAULT_PUBLIC_REMOTE_BASE}?remote=1`} size={168} />
           </div>
           <div className="space-y-1">
             <div className="text-sm font-semibold text-white">
@@ -170,8 +187,8 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
               Abre el enlace en tu móvil e inicia sesión con la cuenta{' '}
-              <strong className="text-slate-200">{userDisplayName || 'de cabina'}</strong>.
-              Puedes agregarla a la pantalla de inicio como app.
+              <strong className="text-slate-200">{userEmail || userDisplayName || 'de cabina'}</strong>.
+              Cualquier otra cuenta verá una pantalla bloqueada sin acceso a tus controles.
             </p>
             {isLocalDetected && (
               <p className="text-[10px] text-amber-300/90 pt-0.5">
@@ -210,7 +227,7 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
               </form>
             ) : (
               <div className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 font-mono text-[11px] text-slate-300 truncate">
-                {remoteUrl}
+                {effectiveRemoteUrl}
               </div>
             )}
             <div className="flex gap-2">

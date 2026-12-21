@@ -656,6 +656,8 @@ function BroadcastWorkspace() {
           {activeSection === 'remote' && (
             <RemoteSetupView
               isCloudActive={store.isCloudActive}
+              userUid={store.user?.uid}
+              userEmail={store.user?.email}
               userDisplayName={store.user?.displayName || store.user?.email}
               enabled={remoteHostEnabled}
               onToggleEnabled={handleToggleRemoteHost}

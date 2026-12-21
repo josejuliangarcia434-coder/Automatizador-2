@@ -100,6 +100,17 @@ export const MobileRemoteView: React.FC = () => {
   const hostStale =
     !status || !status.updatedAtMs || nowMs - status.updatedAtMs > 150_000 || !status.hostActive;
 
+  const expectedPairPrefix = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    return (new URLSearchParams(window.location.search).get('pair') || '').trim();
+  }, []);
+
+  const isWrongAccount = Boolean(
+    user &&
+      expectedPairPrefix &&
+      !user.uid.toLowerCase().startsWith(expectedPairPrefix.toLowerCase())
+  );
+
   const handleSignIn = async () => {
     setAuthError(null);
     try {
@@ -158,6 +169,73 @@ export const MobileRemoteView: React.FC = () => {
             <LogIn className="w-4 h-4" />
             Entrar con Google
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (isWrongAccount) {
+    return (
+      <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-sm bg-[#111827] border border-red-800/70 rounded-2xl p-6 space-y-5 text-center">
+          <div className="mx-auto w-12 h-12 rounded-xl bg-red-500/15 border border-red-500/40 flex items-center justify-center">
+            <ShieldAlert className="w-6 h-6 text-red-400" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="font-display text-lg font-bold text-white">
+              Cuenta no autorizada
+            </h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Iniciaste sesión con <strong className="text-slate-200">{user.email}</strong>, pero este enlace está bloqueado exclusivamente para la cuenta vinculada en la PC de cabina.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="w-full min-h-[46px] bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            Cambiar de cuenta Google
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!remote.loading && !status) {
+    return (
+      <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-sm bg-[#111827] border border-slate-800 rounded-2xl p-6 space-y-5 text-center">
+          <div className="mx-auto w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center">
+            <ShieldAlert className="w-6 h-6 text-amber-400" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="font-display text-lg font-bold text-white">
+              Acceso privado · Sin cabina vinculada
+            </h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              No se encontró ninguna cabina activa para la cuenta{' '}
+              <strong className="text-slate-200">{user.email}</strong>. Si eres el operador, abre CanalFlow en tu PC con esta misma cuenta Google y activa <strong className="text-slate-200">Control Móvil</strong>.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full min-h-[46px] bg-amber-600 hover:bg-amber-500 text-white font-semibold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Volver a verificar
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="w-full min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs rounded-xl flex items-center justify-center gap-2 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Cambiar de cuenta Google
+            </button>
+          </div>
         </div>
       </div>
     );
