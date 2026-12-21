@@ -395,8 +395,19 @@ export function useBroadcastStore() {
         handleFirestoreError(err, OperationType.GET, `users/${uid}/vmixConfig/default`);
       }
 
-      // First-time cloud workspace seeding
-      if (!skipAutoSeed && cloudMedia.length === 0 && !hasSeededCloud.current) {
+      // First-time cloud workspace seeding — only run when the ENTIRE workspace is empty
+      // so existing docs (e.g., vmixConfig/default, templates, schedules) are never overwritten
+      // via batch.set with a new createdAt timestamp (which Firestore update rules reject).
+      const isWorkspaceEmpty =
+        cloudMedia.length === 0 &&
+        cloudSeries.length === 0 &&
+        cloudPlaylists.length === 0 &&
+        cloudPods.length === 0 &&
+        cloudTemplates.length === 0 &&
+        cloudDays.length === 0 &&
+        !cloudVmix;
+
+      if (!skipAutoSeed && isWorkspaceEmpty && !hasSeededCloud.current) {
         hasSeededCloud.current = true;
         const seed = createSeedWorkspaceData(uid);
         const batch = writeBatch(db);
@@ -409,7 +420,7 @@ export function useBroadcastStore() {
             category: item.category,
             categoryLabel: (item.categoryLabel || '').slice(0, 60),
             filePath: item.filePath.slice(0, 300),
-            durationSec: item.durationSec,
+            durationSec: Math.max(1, Math.min(86400, Math.round(item.durationSec))),
             vmixInputName: item.vmixInputName.slice(0, 100),
             allowAdInterrupt: item.allowAdInterrupt,
             isDailyReplaceable: Boolean(item.isDailyReplaceable),
@@ -524,6 +535,19 @@ export function useBroadcastStore() {
         try {
           await batch.commit();
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isPermErr = msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied');
+          if (isPermErr) {
+            try {
+              const existingVmix = await getDoc(doc(db, 'users', uid, 'vmixConfig', 'default'));
+              if (existingVmix.exists()) {
+                await loadCloudWorkspace(uid, displayName, true);
+                return;
+              }
+            } catch {
+              // Fall through to structured error handler below
+            }
+          }
           handleFirestoreError(err, OperationType.WRITE, `users/${uid}/seedBatch`);
         }
 
