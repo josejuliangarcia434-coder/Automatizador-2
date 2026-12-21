@@ -622,26 +622,221 @@ function registerIpcHandlers() {
     });
   });
 
+  const getAutoLaunchContext = () => {
+    const portableExe = process.env.PORTABLE_EXECUTABLE_FILE || '';
+    const isPortable = Boolean(portableExe);
+    const exePath = portableExe || process.execPath;
+    const startupDir =
+      process.platform === 'win32'
+        ? path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
+        : '';
+    const shortcutPath = startupDir ? path.join(startupDir, 'CanalFlow vMix.lnk') : '';
+    return { isPortable, exePath, shortcutPath, isPackaged: app.isPackaged };
+  };
+
+  const readAutoLaunchState = () => {
+    const ctx = getAutoLaunchContext();
+    if (!ctx.isPackaged) {
+      return {
+        enabled: false,
+        isPackaged: false,
+        isPortable: ctx.isPortable,
+        exePath: ctx.exePath,
+        method: 'none',
+      };
+    }
+
+    let registryEnabled = false;
+    try {
+      const settings = app.getLoginItemSettings({
+        path: ctx.exePath,
+        args: ['--autostart'],
+      });
+      registryEnabled = Boolean(settings.openAtLogin);
+    } catch {
+      registryEnabled = false;
+    }
+
+    let shortcutEnabled = false;
+    if (process.platform === 'win32' && ctx.shortcutPath) {
+      try {
+        shortcutEnabled = fs.existsSync(ctx.shortcutPath);
+      } catch {
+        shortcutEnabled = false;
+      }
+    }
+
+    const enabled = registryEnabled || shortcutEnabled;
+    const method = registryEnabled ? 'registry' : shortcutEnabled ? 'startup_shortcut' : 'none';
+    return {
+      enabled,
+      isPackaged: true,
+      isPortable: ctx.isPortable,
+      exePath: ctx.exePath,
+      method,
+    };
+  };
+
   ipcMain.handle('canalflow:get-auto-launch', () => {
     try {
-      const settings = app.getLoginItemSettings();
-      return { enabled: Boolean(settings.openAtLogin) };
-    } catch {
-      return { enabled: false };
+      return readAutoLaunchState();
+    } catch (err) {
+      return {
+        enabled: false,
+        isPackaged: app.isPackaged,
+        isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+        method: 'none',
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   });
 
   ipcMain.handle('canalflow:set-auto-launch', (_event, enabled) => {
+    const active = Boolean(enabled);
+    const ctx = getAutoLaunchContext();
+
+    if (!ctx.isPackaged) {
+      return {
+        ok: false,
+        enabled: false,
+        isPackaged: false,
+        isPortable: ctx.isPortable,
+        method: 'none',
+        error:
+          'El inicio automático con Windows solo puede registrarse desde el ejecutable compilado (.exe), no en modo desarrollo.',
+      };
+    }
+
+    if (active && !fs.existsSync(ctx.exePath)) {
+      return {
+        ok: false,
+        enabled: false,
+        isPackaged: true,
+        isPortable: ctx.isPortable,
+        method: 'none',
+        error: `No se encontró el ejecutable en: ${ctx.exePath}`,
+      };
+    }
+
+    const removeShortcutIfExists = () => {
+      if (process.platform === 'win32' && ctx.shortcutPath && fs.existsSync(ctx.shortcutPath)) {
+        try {
+          fs.unlinkSync(ctx.shortcutPath);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+    };
+
     try {
-      const active = Boolean(enabled);
-      app.setLoginItemSettings({
-        openAtLogin: active,
-        path: process.execPath,
-        args: ['--autostart'],
-      });
-      return { ok: true, enabled: active };
+      if (!active) {
+        // Clear both args-matched entry, legacy default entry, and Startup shortcut fallback
+        try {
+          app.setLoginItemSettings({
+            openAtLogin: false,
+            path: ctx.exePath,
+            args: ['--autostart'],
+          });
+        } catch {
+          // Continue clearing fallback entries
+        }
+        try {
+          app.setLoginItemSettings({
+            openAtLogin: false,
+            path: process.execPath,
+          });
+        } catch {
+          // Ignore
+        }
+        removeShortcutIfExists();
+        writeWatchdogLog('AUTO-LAUNCH disabled');
+        return {
+          ok: true,
+          enabled: false,
+          isPackaged: true,
+          isPortable: ctx.isPortable,
+          exePath: ctx.exePath,
+          method: 'none',
+        };
+      }
+
+      // First try native OS login item (Windows Registry Run / macOS Login Item)
+      let registryOk = false;
+      let registryErr = null;
+      try {
+        app.setLoginItemSettings({
+          openAtLogin: true,
+          path: ctx.exePath,
+          args: ['--autostart'],
+        });
+        const verify = app.getLoginItemSettings({
+          path: ctx.exePath,
+          args: ['--autostart'],
+        });
+        registryOk = Boolean(verify.openAtLogin);
+      } catch (err) {
+        registryErr = err instanceof Error ? err.message : String(err);
+      }
+
+      if (registryOk) {
+        removeShortcutIfExists();
+        writeWatchdogLog(`AUTO-LAUNCH enabled via registry: ${ctx.exePath}`);
+        return {
+          ok: true,
+          enabled: true,
+          isPackaged: true,
+          isPortable: ctx.isPortable,
+          exePath: ctx.exePath,
+          method: 'registry',
+        };
+      }
+
+      // Windows fallback: native Startup folder .lnk shortcut (reliable for portable & policy-restricted PCs)
+      if (process.platform === 'win32' && ctx.shortcutPath) {
+        const startupDir = path.dirname(ctx.shortcutPath);
+        if (!fs.existsSync(startupDir)) {
+          fs.mkdirSync(startupDir, { recursive: true });
+        }
+        const created = shell.writeShortcutLink(ctx.shortcutPath, 'create', {
+          target: ctx.exePath,
+          args: '--autostart',
+          cwd: path.dirname(ctx.exePath),
+          description: 'CanalFlow vMix - Inicio automático',
+        });
+        if (created && fs.existsSync(ctx.shortcutPath)) {
+          writeWatchdogLog(`AUTO-LAUNCH enabled via startup shortcut: ${ctx.shortcutPath} -> ${ctx.exePath}`);
+          return {
+            ok: true,
+            enabled: true,
+            isPackaged: true,
+            isPortable: ctx.isPortable,
+            exePath: ctx.exePath,
+            method: 'startup_shortcut',
+          };
+        }
+      }
+
+      return {
+        ok: false,
+        enabled: false,
+        isPackaged: true,
+        isPortable: ctx.isPortable,
+        exePath: ctx.exePath,
+        method: 'none',
+        error:
+          registryErr ||
+          'Windows no confirmó el registro de inicio automático. Puedes verificar permisos o crear un acceso directo en shell:startup.',
+      };
     } catch (err) {
-      return { ok: false, enabled: false, error: err instanceof Error ? err.message : String(err) };
+      return {
+        ok: false,
+        enabled: false,
+        isPackaged: true,
+        isPortable: ctx.isPortable,
+        exePath: ctx.exePath,
+        method: 'none',
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   });
 
@@ -802,12 +997,26 @@ if (!gotSingleLock) {
   });
 
   app.whenReady().then(() => {
+    const launchedAtBoot = process.argv.includes('--autostart');
+    if (launchedAtBoot) {
+      writeWatchdogLog('Launched with --autostart flag');
+    }
     registerIpcHandlers();
-    void createWindow();
+    void createWindow().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      writeWatchdogLog(`STARTUP ERROR: ${msg}`);
+      dialog.showErrorBox(
+        'Error al iniciar CanalFlow vMix',
+        `No se pudo abrir la interfaz local (puerto ${STATIC_PORT}).\n\nDetalle: ${msg}`
+      );
+      app.quit();
+    });
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        void createWindow();
+        void createWindow().catch((err) => {
+          writeWatchdogLog(`ACTIVATE ERROR: ${err instanceof Error ? err.message : String(err)}`);
+        });
       }
     });
   });

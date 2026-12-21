@@ -80,7 +80,14 @@ export function loadTrafficConfig(): TrafficConfig {
       ),
       defaultSpotsPerBreak: Math.max(
         0,
-        Math.min(30, Math.round(Number(parsed.defaultSpotsPerBreak) || 2))
+        Math.min(
+          30,
+          Math.round(
+            Number.isFinite(Number(parsed.defaultSpotsPerBreak))
+              ? Number(parsed.defaultSpotsPerBreak)
+              : DEFAULT_TRAFFIC_CONFIG.defaultSpotsPerBreak
+          )
+        )
       ),
       spotRules:
         parsed.spotRules && typeof parsed.spotRules === 'object' ? parsed.spotRules : {},

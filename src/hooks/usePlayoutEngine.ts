@@ -258,6 +258,7 @@ export function usePlayoutEngine({
   const preloadedBlockRef = useRef<{ blockId: string; key: string; isManaged: boolean } | null>(null);
   const eofTriggeredBlockRef = useRef<string | null>(null);
   const autoBootFiredRef = useRef(false);
+  const autoBootHandledThisConnectRef = useRef(false);
   const manualPauseRef = useRef(false);
   const stoppedOffAirRef = useRef(false);
   const pollInFlightRef = useRef(false);
@@ -847,43 +848,50 @@ export function usePlayoutEngine({
       return;
     }
 
-    // vMix is ready -> pick exact block running right now (or next upcoming block today)
+    // vMix is ready -> pick exact block running right now (never restart block 0 after day has ended)
     autoBootFiredRef.current = true;
+    autoBootHandledThisConnectRef.current = true;
     setAutoStartWaiting(false);
 
-    const wallNow = new Date();
-    const nowSec =
-      wallNow.getHours() * 3600 + wallNow.getMinutes() * 60 + wallNow.getSeconds();
-
-    let targetBlock = todaySchedule.blocks.find((b) => {
-      const startSec = timecodeToSeconds(b.startTime);
-      return nowSec >= startSec && nowSec < startSec + b.durationSec;
-    });
-    let offsetSec = 0;
-
-    if (targetBlock) {
-      offsetSec = Math.max(0, nowSec - timecodeToSeconds(targetBlock.startTime));
-    } else {
-      targetBlock =
-        todaySchedule.blocks.find((b) => timecodeToSeconds(b.startTime) >= nowSec) ||
-        todaySchedule.blocks[0];
-      offsetSec = 0;
-    }
-
-    if (targetBlock) {
+    const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+    if (fresh.block) {
       appendLog(
         'AUTO_BOOT',
-        { block: targetBlock.title, offsetSec },
+        { block: fresh.block.title, offsetSec: fresh.elapsedSec },
         true,
-        `vMix detectado listo -> iniciando emisión automática (${todayDateKey})`
+        `vMix detectado listo -> iniciando emisión automática (${fresh.dateKey})`
       );
-      void takeBlockOnAir(targetBlock, offsetSec, 'AUTO', todayDateKey, true);
+      void takeBlockOnAir(fresh.block, fresh.elapsedSec, 'AUTO', fresh.dateKey, true);
+    } else if (fresh.isWaitingForFirst && fresh.nextBlock) {
+      appendLog(
+        'AUTO_BOOT',
+        { next: fresh.nextBlock.title, startTime: fresh.nextBlock.startTime },
+        true,
+        `Esperando inicio de parrilla (${fresh.nextBlock.startTime})`
+      );
+      setPlayout((prev) => ({
+        ...prev,
+        isRunning: true,
+        autoFollow: true,
+        dateKey: fresh.dateKey,
+        currentBlockId: null,
+        elapsedSec: 0,
+        anchorElapsedSec: 0,
+        anchorTimestampMs: Date.now(),
+        emergencyActive: vmixConfig.autoFallbackToEmergency !== false,
+      }));
+      if (vmixConfig.autoFallbackToEmergency !== false) {
+        void triggerEmergencySlateRef.current?.(
+          `Espera programada hasta ${fresh.nextBlock.startTime} (${fresh.nextBlock.title})`
+        );
+      }
     }
   }, [
     appendLog,
     playout.isRunning,
     scheduleDays,
     takeBlockOnAir,
+    vmixConfig.autoFallbackToEmergency,
     vmixConfig.autoStartBroadcastOnBoot,
     vmixStatus.connected,
   ]);
@@ -920,13 +928,19 @@ export function usePlayoutEngine({
     const isNowConnected = vmixStatus.connected;
     prevVmixConnectedRef.current = isNowConnected;
 
+    if (!isNowConnected) {
+      autoBootHandledThisConnectRef.current = false;
+      return;
+    }
+
     if (
       wasConnected ||
-      !isNowConnected ||
+      autoBootHandledThisConnectRef.current ||
       vmixConfig.connectionMode === 'simulator' ||
       !bgClockPrefs.enabled ||
       !bgClockPrefs.autoSyncOnReconnect ||
-      manualPauseRef.current
+      manualPauseRef.current ||
+      stoppedOffAirRef.current
     ) {
       return;
     }
@@ -1662,7 +1676,7 @@ export function usePlayoutEngine({
 
   const scrubCurrentPosition = useCallback(
     async (sec: number) => {
-      if (!currentBlock || playout.interruptedProgram) return;
+      if (!currentBlock || playout.interruptedProgram || currentBlock.sourceType === 'live') return;
       const clamped = Math.max(0, Math.min(currentBlock.durationSec - 1, sec));
       await dispatchVmix('SetPosition', {
         Input: activeManagedKeyRef.current || currentBlock.vmixInputName || '1',
@@ -1703,28 +1717,29 @@ export function usePlayoutEngine({
           workingDay = tomorrow;
           triggeredFixedIdsRef.current.clear();
           triggeredCueIdsRef.current.clear();
-          const firstBlk = tomorrow.blocks[0];
-          const firstStartSec = firstBlk ? timecodeToSeconds(firstBlk.startTime) : 86400;
-          const startNow = Boolean(firstBlk && wallSecOfDay >= firstStartSec);
+          const fresh = computeVirtualSchedule(currentWall, scheduleDays);
+          const firstBlk = fresh.block || (fresh.isWaitingForFirst ? fresh.nextBlock : tomorrow.blocks[0]);
+          const startNow = Boolean(fresh.block);
+          const startOffsetSec = fresh.block ? fresh.elapsedSec : 0;
 
           setPlayout((curr) => ({
             ...curr,
             dateKey: currentWallDateKey,
-            currentBlockId: startNow ? firstBlk.id : null,
-            elapsedSec: 0,
-            anchorElapsedSec: 0,
+            currentBlockId: startNow && firstBlk ? firstBlk.id : null,
+            elapsedSec: startOffsetSec,
+            anchorElapsedSec: startOffsetSec,
             anchorTimestampMs: nowMs,
             interruptedProgram: null,
             emergencyActive: !startNow && vmixConfig.autoFallbackToEmergency !== false,
           }));
 
           if (startNow && firstBlk) {
-            void takeBlockOnAir(firstBlk, 0, 'AUTO', currentWallDateKey);
+            void takeBlockOnAir(firstBlk, startOffsetSec, 'AUTO', currentWallDateKey);
           } else if (vmixConfig.autoFallbackToEmergency !== false) {
             void triggerEmergencySlateRef.current?.(
-              firstBlk
+              firstBlk && fresh.isWaitingForFirst
                 ? `Espera nocturna hasta ${firstBlk.startTime} (${firstBlk.title})`
-                : 'Cambio de día sin programación'
+                : 'Cambio de día sin emisión activa'
             );
           }
           return;

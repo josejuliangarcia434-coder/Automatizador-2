@@ -12,6 +12,18 @@ import {
   saveLocalBroadcastPrefs,
 } from '../utils/operatorPrefs';
 
+import type { SaveVmixConfigResult } from '../hooks/useBroadcastStore';
+
+interface DesktopAutoLaunchState {
+  ok?: boolean;
+  enabled: boolean;
+  isPackaged?: boolean;
+  isPortable?: boolean;
+  exePath?: string;
+  method?: 'registry' | 'startup_shortcut' | 'none';
+  error?: string;
+}
+
 interface VmixConnectionModalProps {
   open: boolean;
   onClose: () => void;
@@ -19,10 +31,16 @@ interface VmixConnectionModalProps {
   onUpdateStationName: (name: string) => Promise<void>;
   config: VmixConfig;
   status: VmixStatusResponse;
-  onSaveConfig: (cfg: VmixConfig) => Promise<void>;
+  onSaveConfig: (cfg: VmixConfig) => Promise<SaveVmixConfigResult>;
   onTestConnection: () => Promise<VmixStatusResponse>;
   onExportBackup: () => string;
   onImportBackup: (rawJson: string) => Promise<{ ok: boolean; message: string }>;
+}
+
+function parseNumericDraft(raw: string, fallback: number): number {
+  if (raw.trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
@@ -43,32 +61,44 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<VmixStatusResponse | null>(null);
+  const [saveNotice, setSaveNotice] = useState<{ kind: 'error' | 'warning' | 'ok'; text: string } | null>(null);
+  const [autoLaunchInfo, setAutoLaunchInfo] = useState<DesktopAutoLaunchState | null>(null);
   const [backupNotice, setBackupNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const autoLaunchTouchedRef = useRef(false);
 
   const desktopBridge = (
     window as unknown as {
       canalflowDesktop?: {
         isDesktop?: boolean;
-        getAutoLaunch?: () => Promise<{ enabled: boolean }>;
-        setAutoLaunch?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean; error?: string }>;
+        getAutoLaunch?: () => Promise<DesktopAutoLaunchState>;
+        setAutoLaunch?: (enabled: boolean) => Promise<DesktopAutoLaunchState>;
       };
     }
   ).canalflowDesktop;
   const isDesktopApp = Boolean(desktopBridge?.isDesktop);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      autoLaunchTouchedRef.current = false;
       setDraft(config);
       setChannelNameDraft(stationName);
       setAudioPrefs(loadLocalBroadcastPrefs());
       setTestResult(null);
+      setSaveNotice(null);
       setBackupNotice(null);
       if (desktopBridge?.getAutoLaunch) {
         void desktopBridge.getAutoLaunch().then((res) => {
-          setDraft((prev) => ({ ...prev, autoStartWithWindows: Boolean(res.enabled) }));
+          setAutoLaunchInfo(res);
+          if (!autoLaunchTouchedRef.current) {
+            setDraft((prev) => ({ ...prev, autoStartWithWindows: Boolean(res.enabled) }));
+          }
         });
       }
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
     }
   }, [config, desktopBridge, open, stationName]);
 
@@ -117,18 +147,93 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
     setBackupNotice({ ok: res.ok, text: res.message });
   };
 
+  const buildSanitizedDraft = (): VmixConfig => {
+    const cleanHost = draft.host.trim() || '127.0.0.1';
+    const cleanPort = Math.max(1, Math.min(65535, Math.round(Number(draft.port) || 8088)));
+    const cleanTransitionMs = Math.max(0, Math.min(5000, Math.round(Number(draft.transitionMs) || 0)));
+    const cleanAdInput = Math.max(1, Math.min(200, Math.round(Number(draft.adInputNumber) || 4)));
+    const cleanOverlayCh = Math.max(1, Math.min(8, Math.round(Number(draft.overlayChannel) || 1)));
+    const cleanOverlayInp = Math.max(1, Math.min(200, Math.round(Number(draft.overlayInputNumber) || 5)));
+    const cleanPollMs = Math.max(500, Math.min(10000, Math.round(Number(draft.pollIntervalMs) || 1000)));
+    const cleanPreroll = Math.max(0, Math.min(15, Math.round(Number(draft.autoResumePrerollSec) || 0)));
+    const cleanPreload = Math.max(5, Math.min(60, Math.round(Number(draft.preloadLeadSec ?? 12) || 12)));
+    const cleanEmergencyInp = Math.max(1, Math.min(200, Math.round(Number(draft.emergencyInputNumber ?? 6) || 6)));
+    const rawTime = (draft.dailyRefreshTime || '21:05').trim();
+    const cleanRefreshTime = /^\d{1,2}:\d{2}(:\d{2})?$/.test(rawTime) ? rawTime : '21:05';
+
+    return {
+      ...draft,
+      host: cleanHost,
+      port: cleanPort,
+      bridgeUrl: (draft.bridgeUrl || '').trim(),
+      transitionMs: cleanTransitionMs,
+      adInputNumber: cleanAdInput,
+      overlayChannel: cleanOverlayCh,
+      overlayInputNumber: cleanOverlayInp,
+      pollIntervalMs: cleanPollMs,
+      autoResumePrerollSec: cleanPreroll,
+      preloadLeadSec: cleanPreload,
+      emergencyInputNumber: cleanEmergencyInp,
+      emergencyFilePath: (draft.emergencyFilePath || '').trim().slice(0, 300),
+      dailyRefreshTime: cleanRefreshTime,
+    };
+  };
+
   const handleSave = async () => {
     setSaving(true);
+    setSaveNotice(null);
+    const warnings: string[] = [];
+    const sanitized = buildSanitizedDraft();
+    setDraft(sanitized);
+
     try {
-      if (desktopBridge?.setAutoLaunch) {
-        await desktopBridge.setAutoLaunch(Boolean(draft.autoStartWithWindows));
-      }
-      if (channelNameDraft.trim() && channelNameDraft.trim() !== stationName) {
-        await onUpdateStationName(channelNameDraft.trim());
-      }
       saveLocalBroadcastPrefs(audioPrefs);
-      await onSaveConfig(draft);
+
+      let effectiveDraft = sanitized;
+      if (desktopBridge?.setAutoLaunch) {
+        const autoRes = await desktopBridge.setAutoLaunch(Boolean(sanitized.autoStartWithWindows));
+        setAutoLaunchInfo(autoRes);
+        if (!autoRes.ok) {
+          warnings.push(
+            autoRes.error || 'No se pudo actualizar el inicio automático en Windows.'
+          );
+          effectiveDraft = { ...sanitized, autoStartWithWindows: Boolean(autoRes.enabled) };
+          setDraft(effectiveDraft);
+        }
+      }
+
+      const saveRes = await onSaveConfig(effectiveDraft);
+      if (!saveRes.ok) {
+        warnings.push(
+          saveRes.error
+            ? `Guardado solo en esta PC (sin sincronizar en la nube): ${saveRes.error}`
+            : 'Guardado solo en esta PC (sin sincronizar en la nube).'
+        );
+      }
+
+      if (channelNameDraft.trim() && channelNameDraft.trim() !== stationName) {
+        try {
+          await onUpdateStationName(channelNameDraft.trim());
+        } catch (err) {
+          warnings.push(
+            err instanceof Error
+              ? `No se pudo guardar el nombre del canal en la nube: ${err.message}`
+              : 'No se pudo guardar el nombre del canal en la nube.'
+          );
+        }
+      }
+
+      if (warnings.length > 0) {
+        setSaveNotice({ kind: 'warning', text: warnings.join(' · ') });
+        return;
+      }
+
       onClose();
+    } catch (err) {
+      setSaveNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'No se pudieron guardar los cambios.',
+      });
     } finally {
       setSaving(false);
     }
@@ -136,10 +241,24 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
 
   const handleTest = async () => {
     setTesting(true);
+    setSaveNotice(null);
     try {
-      await onSaveConfig(draft);
+      const sanitized = buildSanitizedDraft();
+      setDraft(sanitized);
+      const saveRes = await onSaveConfig(sanitized);
+      if (!saveRes.ok && saveRes.error) {
+        setSaveNotice({
+          kind: 'warning',
+          text: `Probando con configuración local (falló nube: ${saveRes.error})`,
+        });
+      }
       const res = await onTestConnection();
       setTestResult(res);
+    } catch (err) {
+      setSaveNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo probar la conexión con vMix.',
+      });
     } finally {
       setTesting(false);
     }
@@ -233,7 +352,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
             <input
               type="text"
               value={draft.host}
-              onChange={(e) => setDraft({ ...draft, host: e.target.value })}
+              onChange={(e) => setDraft((prev) => ({ ...prev, host: e.target.value }))}
               placeholder="127.0.0.1 o 192.168.1.50"
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono focus:outline-none focus:border-amber-500"
             />
@@ -244,8 +363,12 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
             </label>
             <input
               type="number"
+              min={1}
+              max={65535}
               value={draft.port}
-              onChange={(e) => setDraft({ ...draft, port: Number(e.target.value) || 8088 })}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, port: parseNumericDraft(e.target.value, prev.port) }))
+              }
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono focus:outline-none focus:border-amber-500"
             />
           </div>
@@ -277,7 +400,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="text"
                 value={draft.bridgeUrl}
-                onChange={(e) => setDraft({ ...draft, bridgeUrl: e.target.value })}
+                onChange={(e) => setDraft((prev) => ({ ...prev, bridgeUrl: e.target.value }))}
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200"
               />
             </div>
@@ -291,7 +414,10 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
             <select
               value={draft.defaultTransition}
               onChange={(e) =>
-                setDraft({ ...draft, defaultTransition: e.target.value as VmixTransitionType })
+                setDraft((prev) => ({
+                  ...prev,
+                  defaultTransition: e.target.value as VmixTransitionType,
+                }))
               }
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
             >
@@ -305,8 +431,15 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
             <label className="text-xs text-slate-300 block">Duración (ms)</label>
             <input
               type="number"
+              min={0}
+              max={5000}
               value={draft.transitionMs}
-              onChange={(e) => setDraft({ ...draft, transitionMs: Number(e.target.value) || 0 })}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  transitionMs: parseNumericDraft(e.target.value, prev.transitionMs),
+                }))
+              }
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
             />
           </div>
@@ -317,7 +450,12 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               min={1}
               max={200}
               value={draft.adInputNumber}
-              onChange={(e) => setDraft({ ...draft, adInputNumber: Number(e.target.value) || 4 })}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  adInputNumber: parseNumericDraft(e.target.value, prev.adInputNumber),
+                }))
+              }
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
             />
           </div>
@@ -329,7 +467,10 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               max={15}
               value={draft.autoResumePrerollSec}
               onChange={(e) =>
-                setDraft({ ...draft, autoResumePrerollSec: Number(e.target.value) || 0 })
+                setDraft((prev) => ({
+                  ...prev,
+                  autoResumePrerollSec: parseNumericDraft(e.target.value, prev.autoResumePrerollSec),
+                }))
               }
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
             />
@@ -347,7 +488,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <select
                 value={draft.overlayChannel}
                 onChange={(e) =>
-                  setDraft({ ...draft, overlayChannel: Number(e.target.value) || 1 })
+                  setDraft((prev) => ({ ...prev, overlayChannel: Number(e.target.value) || 1 }))
                 }
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
               >
@@ -369,7 +510,10 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                 max={200}
                 value={draft.overlayInputNumber}
                 onChange={(e) =>
-                  setDraft({ ...draft, overlayInputNumber: Number(e.target.value) || 5 })
+                  setDraft((prev) => ({
+                    ...prev,
+                    overlayInputNumber: parseNumericDraft(e.target.value, prev.overlayInputNumber),
+                  }))
                 }
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
               />
@@ -383,7 +527,10 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                 step={250}
                 value={draft.pollIntervalMs}
                 onChange={(e) =>
-                  setDraft({ ...draft, pollIntervalMs: Number(e.target.value) || 1000 })
+                  setDraft((prev) => ({
+                    ...prev,
+                    pollIntervalMs: parseNumericDraft(e.target.value, prev.pollIntervalMs),
+                  }))
                 }
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
               />
@@ -395,7 +542,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.autoLoadInputs}
-                onChange={(e) => setDraft({ ...draft, autoLoadInputs: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, autoLoadInputs: e.target.checked }))
+                }
                 className="accent-amber-500"
               />
               Cargar archivos y tandas automáticamente en vMix (AddInput / ListAdd)
@@ -404,7 +553,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.autoRemovePreviousInput}
-                onChange={(e) => setDraft({ ...draft, autoRemovePreviousInput: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, autoRemovePreviousInput: e.target.checked }))
+                }
                 className="accent-amber-500"
               />
               Eliminar video anterior de vMix al entrar el nuevo (RemoveInput)
@@ -413,7 +564,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.enableOverlays}
-                onChange={(e) => setDraft({ ...draft, enableOverlays: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, enableOverlays: e.target.checked }))
+                }
                 className="accent-amber-500"
               />
               Mostrar Overlay en programas y ocultarlo en publicidad
@@ -424,7 +577,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                   type="checkbox"
                   checked={draft.autoRefreshDailyVideos}
                   onChange={(e) =>
-                    setDraft({ ...draft, autoRefreshDailyVideos: e.target.checked })
+                    setDraft((prev) => ({ ...prev, autoRefreshDailyVideos: e.target.checked }))
                   }
                   className="accent-amber-500"
                 />
@@ -433,7 +586,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="time"
                 value={draft.dailyRefreshTime || '21:05'}
-                onChange={(e) => setDraft({ ...draft, dailyRefreshTime: e.target.value })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, dailyRefreshTime: e.target.value }))
+                }
                 className="bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
               />
             </div>
@@ -451,7 +606,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.enablePreloadPreview ?? true}
-                onChange={(e) => setDraft({ ...draft, enablePreloadPreview: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, enablePreloadPreview: e.target.checked }))
+                }
                 className="accent-amber-500"
               />
               Pre-cargar siguiente video en Preview
@@ -464,7 +621,10 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                 max={60}
                 value={draft.preloadLeadSec ?? 12}
                 onChange={(e) =>
-                  setDraft({ ...draft, preloadLeadSec: Math.max(5, Math.min(60, Number(e.target.value) || 12)) })
+                  setDraft((prev) => ({
+                    ...prev,
+                    preloadLeadSec: parseNumericDraft(e.target.value, prev.preloadLeadSec ?? 12),
+                  }))
                 }
                 className="w-16 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
               />
@@ -474,7 +634,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.useVmixEndOfFileTrigger ?? true}
-                onChange={(e) => setDraft({ ...draft, useVmixEndOfFileTrigger: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, useVmixEndOfFileTrigger: e.target.checked }))
+                }
                 className="accent-amber-500"
               />
               Cambio exacto por fin real de frame en vMix
@@ -483,7 +645,7 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.forceAudioOn ?? true}
-                onChange={(e) => setDraft({ ...draft, forceAudioOn: e.target.checked })}
+                onChange={(e) => setDraft((prev) => ({ ...prev, forceAudioOn: e.target.checked }))}
                 className="accent-amber-500"
               />
               Activar audio automático (AudioOn) al entrar
@@ -492,7 +654,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={draft.autoFallbackToEmergency ?? true}
-                onChange={(e) => setDraft({ ...draft, autoFallbackToEmergency: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, autoFallbackToEmergency: e.target.checked }))
+                }
                 className="accent-amber-500"
               />
               Mandar cortinilla en bucle automáticamente si falla un video o termina la escaleta
@@ -507,7 +671,13 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                 max={200}
                 value={draft.emergencyInputNumber ?? 6}
                 onChange={(e) =>
-                  setDraft({ ...draft, emergencyInputNumber: Math.max(1, Number(e.target.value) || 6) })
+                  setDraft((prev) => ({
+                    ...prev,
+                    emergencyInputNumber: parseNumericDraft(
+                      e.target.value,
+                      prev.emergencyInputNumber ?? 6
+                    ),
+                  }))
                 }
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-white"
               />
@@ -518,7 +688,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
                 type="text"
                 maxLength={300}
                 value={draft.emergencyFilePath || ''}
-                onChange={(e) => setDraft({ ...draft, emergencyFilePath: e.target.value })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, emergencyFilePath: e.target.value }))
+                }
                 placeholder="C:\vMixMedia\Cortinillas\Loop_Canal.mp4"
                 className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200"
               />
@@ -591,18 +763,44 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
               <input
                 type="checkbox"
                 checked={Boolean(draft.autoStartWithWindows)}
-                onChange={(e) => setDraft({ ...draft, autoStartWithWindows: e.target.checked })}
+                onChange={(e) => {
+                  autoLaunchTouchedRef.current = true;
+                  const checked = e.target.checked;
+                  setDraft((prev) => ({ ...prev, autoStartWithWindows: checked }));
+                }}
                 className="accent-emerald-500"
               />
               {isDesktopApp
                 ? 'Abrir CanalFlow automáticamente al encender Windows'
                 : 'Recordar inicio automático (en navegador coloca el archivo .bat + vmix-bridge.mjs en shell:startup)'}
             </label>
+            {isDesktopApp && autoLaunchInfo && (
+              <div className="pl-6 text-[11px] text-slate-400 space-y-0.5">
+                {autoLaunchInfo.isPackaged === false ? (
+                  <div className="text-amber-300">
+                    Estás en modo desarrollo: el inicio automático se activa desde el programa compilado (.exe).
+                  </div>
+                ) : autoLaunchInfo.enabled ? (
+                  <div className="text-emerald-400">
+                    Estado real en Windows: Activo ({autoLaunchInfo.method === 'startup_shortcut' ? 'carpeta Inicio / shell:startup' : 'registro de inicio de Windows'}).
+                  </div>
+                ) : (
+                  <div>Estado real en Windows: Desactivado.</div>
+                )}
+                {autoLaunchInfo.isPortable && (
+                  <div className="text-amber-300/90">
+                    Versión portable detectada: no muevas ni borres el archivo .exe después de activar el inicio automático.
+                  </div>
+                )}
+              </div>
+            )}
             <label className="inline-flex items-center gap-2 cursor-pointer block">
               <input
                 type="checkbox"
                 checked={Boolean(draft.autoStartBroadcastOnBoot)}
-                onChange={(e) => setDraft({ ...draft, autoStartBroadcastOnBoot: e.target.checked })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, autoStartBroadcastOnBoot: e.target.checked }))
+                }
                 className="accent-emerald-500"
               />
               Al detectar vMix abierto, entrar de lleno con la programación de hoy en la hora actual
@@ -675,6 +873,20 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
           </button>
         </div>
 
+        {saveNotice && (
+          <div
+            className={`rounded-lg px-4 py-3 text-xs border ${
+              saveNotice.kind === 'error'
+                ? 'bg-red-950/50 border-red-700/80 text-red-200'
+                : saveNotice.kind === 'warning'
+                ? 'bg-amber-950/50 border-amber-700/80 text-amber-200'
+                : 'bg-emerald-950/50 border-emerald-700/80 text-emerald-200'
+            }`}
+          >
+            {saveNotice.text}
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
           <button
             type="button"
@@ -685,9 +897,9 @@ export const VmixConnectionModal: React.FC<VmixConnectionModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             disabled={saving}
-            className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg transition-colors"
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors"
           >
             {saving ? 'Guardando...' : 'Guardar Configuración'}
           </button>

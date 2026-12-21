@@ -43,7 +43,104 @@ import { inspectAndMeasureDailyMedia } from '../utils/localMediaScanner';
 import { addDaysToDateKey, getDateKey, listDateKeysInRange, timecodeToSeconds } from '../utils/timecode';
 
 const LOCAL_STORAGE_KEY = 'canalflow_vmix_local_workspace_v1';
+const VMIX_CONFIG_LOCAL_CACHE_KEY = 'canalflow_vmix_config_local_v1';
 const BASE_CATEGORY_NAMES = DEFAULT_MEDIA_CATEGORIES.map((c) => c.name);
+
+function safeClampInt(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function normalizeDailyRefreshTime(raw: unknown): string {
+  const cleaned = String(raw ?? '21:05').trim().slice(0, 8);
+  return /^\d{1,2}:\d{2}(:\d{2})?$/.test(cleaned) ? cleaned : '21:05';
+}
+
+function normalizeConnectionMode(raw: unknown): VmixConfig['connectionMode'] {
+  return raw === 'bridge' || raw === 'direct' || raw === 'simulator' ? raw : 'simulator';
+}
+
+function normalizeTransitionType(raw: unknown): VmixConfig['defaultTransition'] {
+  return raw === 'Cut' || raw === 'Fade' || raw === 'Merge' || raw === 'Wipe' ? raw : 'Fade';
+}
+
+export function normalizeVmixConfig(cfg: Partial<VmixConfig>, ownerId: string): VmixConfig {
+  return {
+    id: 'default',
+    ownerId,
+    host: String(cfg.host ?? '127.0.0.1').trim().slice(0, 120) || '127.0.0.1',
+    port: safeClampInt(cfg.port, 1, 65535, 8088),
+    bridgeUrl: String(cfg.bridgeUrl ?? 'http://127.0.0.1:8090').trim().slice(0, 200),
+    connectionMode: normalizeConnectionMode(cfg.connectionMode),
+    defaultTransition: normalizeTransitionType(cfg.defaultTransition),
+    transitionMs: safeClampInt(cfg.transitionMs, 0, 5000, 500),
+    adInputNumber: safeClampInt(cfg.adInputNumber, 1, 200, 4),
+    overlayChannel: safeClampInt(cfg.overlayChannel, 1, 8, 1),
+    overlayInputNumber: safeClampInt(cfg.overlayInputNumber, 1, 200, 5),
+    enableOverlays: Boolean(cfg.enableOverlays),
+    autoLoadInputs: cfg.autoLoadInputs !== false,
+    autoRemovePreviousInput: cfg.autoRemovePreviousInput ?? true,
+    autoRefreshDailyVideos: cfg.autoRefreshDailyVideos ?? true,
+    dailyRefreshTime: normalizeDailyRefreshTime(cfg.dailyRefreshTime),
+    pollIntervalMs: safeClampInt(cfg.pollIntervalMs, 500, 10000, 1000),
+    autoResumePrerollSec: safeClampInt(cfg.autoResumePrerollSec, 0, 15, 2),
+    enablePreloadPreview: cfg.enablePreloadPreview ?? true,
+    preloadLeadSec: safeClampInt(cfg.preloadLeadSec, 5, 60, 12),
+    useVmixEndOfFileTrigger: cfg.useVmixEndOfFileTrigger ?? true,
+    emergencyInputNumber: safeClampInt(cfg.emergencyInputNumber, 1, 200, 6),
+    emergencyFilePath: String(cfg.emergencyFilePath ?? '').trim().slice(0, 300),
+    autoFallbackToEmergency: cfg.autoFallbackToEmergency ?? true,
+    forceAudioOn: cfg.forceAudioOn ?? true,
+    autoStartWithWindows: Boolean(cfg.autoStartWithWindows),
+    autoStartBroadcastOnBoot: Boolean(cfg.autoStartBroadcastOnBoot),
+  };
+}
+
+function saveLocalVmixConfigCache(cfg: VmixConfig): void {
+  try {
+    localStorage.setItem(VMIX_CONFIG_LOCAL_CACHE_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function loadLocalVmixConfigCache(): Partial<VmixConfig> | null {
+  try {
+    const raw = localStorage.getItem(VMIX_CONFIG_LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<VmixConfig>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SaveVmixConfigResult {
+  ok: boolean;
+  savedLocally: boolean;
+  cloudSynced: boolean;
+  error?: string;
+}
+
+function formatFriendlySaveError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed?.error) {
+      if (parsed.error.includes('permission-denied') || parsed.error.includes('Missing or insufficient permissions')) {
+        return 'Permisos insuficientes en Firestore al guardar la configuración (verifica que las reglas de seguridad publicadas coincidan con esta versión).';
+      }
+      return parsed.error;
+    }
+  } catch {
+    // Raw message
+  }
+  if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+    return 'Permisos insuficientes en Firestore al guardar la configuración (verifica que las reglas de seguridad publicadas coincidan con esta versión).';
+  }
+  return raw;
+}
 
 function mergeCategories(custom?: unknown, items?: MediaItem[]): string[] {
   const set = new Set<string>(BASE_CATEGORY_NAMES);
@@ -77,34 +174,19 @@ interface LocalWorkspaceSnapshot {
 }
 
 function loadLocalSnapshot(): LocalWorkspaceSnapshot {
+  const cachedVmix = loadLocalVmixConfigCache();
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as LocalWorkspaceSnapshot;
       if (parsed && Array.isArray(parsed.mediaItems) && parsed.vmixConfig) {
-        const rawVmix = parsed.vmixConfig as Partial<VmixConfig>;
         return {
           ...parsed,
           mediaCategories: mergeCategories(parsed.mediaCategories, parsed.mediaItems),
-          vmixConfig: {
-            ...parsed.vmixConfig,
-            overlayInputNumber: rawVmix.overlayInputNumber ?? 5,
-            enableOverlays: rawVmix.enableOverlays ?? false,
-            autoLoadInputs: rawVmix.autoLoadInputs ?? true,
-            autoRemovePreviousInput: rawVmix.autoRemovePreviousInput ?? true,
-            autoRefreshDailyVideos: rawVmix.autoRefreshDailyVideos ?? true,
-            dailyRefreshTime: rawVmix.dailyRefreshTime ?? '21:05',
-            pollIntervalMs: rawVmix.pollIntervalMs ?? 1000,
-            enablePreloadPreview: rawVmix.enablePreloadPreview ?? true,
-            preloadLeadSec: rawVmix.preloadLeadSec ?? 12,
-            useVmixEndOfFileTrigger: rawVmix.useVmixEndOfFileTrigger ?? true,
-            emergencyInputNumber: rawVmix.emergencyInputNumber ?? 6,
-            emergencyFilePath: rawVmix.emergencyFilePath ?? '',
-            autoFallbackToEmergency: rawVmix.autoFallbackToEmergency ?? true,
-            forceAudioOn: rawVmix.forceAudioOn ?? true,
-            autoStartWithWindows: rawVmix.autoStartWithWindows ?? false,
-            autoStartBroadcastOnBoot: rawVmix.autoStartBroadcastOnBoot ?? false,
-          },
+          vmixConfig: normalizeVmixConfig(
+            cachedVmix ? { ...parsed.vmixConfig, ...cachedVmix } : parsed.vmixConfig,
+            parsed.vmixConfig.ownerId || 'local_operator'
+          ),
         };
       }
     }
@@ -116,6 +198,9 @@ function loadLocalSnapshot(): LocalWorkspaceSnapshot {
     stationName: 'Mi Canal TV · Señal Principal',
     mediaCategories: mergeCategories(BASE_CATEGORY_NAMES, seed.mediaItems),
     ...seed,
+    vmixConfig: cachedVmix
+      ? normalizeVmixConfig({ ...seed.vmixConfig, ...cachedVmix }, 'local_operator')
+      : seed.vmixConfig,
   };
 }
 
@@ -249,26 +334,8 @@ export function useBroadcastStore() {
         const vmixSnap = await getDoc(doc(db, 'users', uid, 'vmixConfig', 'default'));
         if (vmixSnap.exists()) {
           const vmixData = vmixSnap.data() as Partial<Omit<VmixConfig, 'id'>>;
-          cloudVmix = {
-            id: vmixSnap.id,
-            ...(vmixData as Omit<VmixConfig, 'id'>),
-            overlayInputNumber: vmixData.overlayInputNumber ?? 5,
-            enableOverlays: vmixData.enableOverlays ?? false,
-            autoLoadInputs: vmixData.autoLoadInputs ?? true,
-            autoRemovePreviousInput: vmixData.autoRemovePreviousInput ?? true,
-            autoRefreshDailyVideos: vmixData.autoRefreshDailyVideos ?? true,
-            dailyRefreshTime: vmixData.dailyRefreshTime ?? '21:05',
-            pollIntervalMs: vmixData.pollIntervalMs ?? 1000,
-            enablePreloadPreview: vmixData.enablePreloadPreview ?? true,
-            preloadLeadSec: vmixData.preloadLeadSec ?? 12,
-            useVmixEndOfFileTrigger: vmixData.useVmixEndOfFileTrigger ?? true,
-            emergencyInputNumber: vmixData.emergencyInputNumber ?? 6,
-            emergencyFilePath: vmixData.emergencyFilePath ?? '',
-            autoFallbackToEmergency: vmixData.autoFallbackToEmergency ?? true,
-            forceAudioOn: vmixData.forceAudioOn ?? true,
-            autoStartWithWindows: vmixData.autoStartWithWindows ?? false,
-            autoStartBroadcastOnBoot: vmixData.autoStartBroadcastOnBoot ?? false,
-          };
+          cloudVmix = normalizeVmixConfig(vmixData, uid);
+          saveLocalVmixConfigCache(cloudVmix);
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, `users/${uid}/vmixConfig/default`);
@@ -1093,36 +1160,10 @@ export function useBroadcastStore() {
 
   // vMix Config CRUD
   const saveVmixConfig = useCallback(
-    async (cfg: VmixConfig) => {
-      const normalized: VmixConfig = {
-        ...cfg,
-        id: 'default',
-        ownerId: activeOwnerId,
-        host: cfg.host.trim().slice(0, 120) || '127.0.0.1',
-        port: Math.max(1, Math.min(65535, Math.round(cfg.port))),
-        bridgeUrl: cfg.bridgeUrl.trim().slice(0, 200),
-        transitionMs: Math.max(0, Math.min(5000, Math.round(cfg.transitionMs))),
-        adInputNumber: Math.max(1, Math.min(200, Math.round(cfg.adInputNumber))),
-        overlayChannel: Math.max(1, Math.min(8, Math.round(cfg.overlayChannel))),
-        overlayInputNumber: Math.max(1, Math.min(200, Math.round(cfg.overlayInputNumber || 5))),
-        enableOverlays: Boolean(cfg.enableOverlays),
-        autoLoadInputs: Boolean(cfg.autoLoadInputs),
-        autoRemovePreviousInput: cfg.autoRemovePreviousInput ?? true,
-        autoRefreshDailyVideos: cfg.autoRefreshDailyVideos ?? true,
-        dailyRefreshTime: (cfg.dailyRefreshTime || '21:05').trim().slice(0, 8),
-        pollIntervalMs: Math.max(500, Math.min(10000, Math.round(cfg.pollIntervalMs || 1000))),
-        autoResumePrerollSec: Math.max(0, Math.min(15, Math.round(cfg.autoResumePrerollSec))),
-        enablePreloadPreview: cfg.enablePreloadPreview ?? true,
-        preloadLeadSec: Math.max(5, Math.min(60, Math.round(cfg.preloadLeadSec ?? 12))),
-        useVmixEndOfFileTrigger: cfg.useVmixEndOfFileTrigger ?? true,
-        emergencyInputNumber: Math.max(1, Math.min(200, Math.round(cfg.emergencyInputNumber ?? 6))),
-        emergencyFilePath: (cfg.emergencyFilePath || '').trim().slice(0, 300),
-        autoFallbackToEmergency: cfg.autoFallbackToEmergency ?? true,
-        forceAudioOn: cfg.forceAudioOn ?? true,
-        autoStartWithWindows: Boolean(cfg.autoStartWithWindows),
-        autoStartBroadcastOnBoot: Boolean(cfg.autoStartBroadcastOnBoot),
-      };
+    async (cfg: VmixConfig): Promise<SaveVmixConfigResult> => {
+      const normalized = normalizeVmixConfig(cfg, activeOwnerId);
       setVmixConfig(normalized);
+      saveLocalVmixConfigCache(normalized);
 
       if (isCloudActive && user) {
         const ref = doc(db, 'users', user.uid, 'vmixConfig', 'default');
@@ -1168,10 +1209,17 @@ export function useBroadcastStore() {
               updatedAt: serverTimestamp(),
             });
           }
+          setSyncError(null);
+          return { ok: true, savedLocally: true, cloudSynced: true };
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/vmixConfig/default`);
+          const friendly = formatFriendlySaveError(err);
+          console.error('Error saving vMix config to Firestore:', err);
+          setSyncError(friendly);
+          return { ok: false, savedLocally: true, cloudSynced: false, error: friendly };
         }
       }
+
+      return { ok: true, savedLocally: true, cloudSynced: false };
     },
     [activeOwnerId, isCloudActive, user]
   );
@@ -1486,9 +1534,17 @@ export function useBroadcastStore() {
         await saveVmixConfig(nextVmix);
 
         if (isCloudActive && user) {
-          const ops: { ref: ReturnType<typeof doc>; data: Record<string, unknown> }[] = [
+          const existingMediaIds = new Set(mediaItems.map((m) => m.id));
+          const existingSeriesIds = new Set(seriesList.map((s) => s.id));
+          const existingPlaylistIds = new Set(playlists.map((p) => p.id));
+          const existingPodIds = new Set(adPods.map((p) => p.id));
+          const existingTemplateIds = new Set(dayTemplates.map((t) => t.id));
+          const existingScheduleIds = cloudExistingScheduleIds.current;
+
+          const ops: { ref: ReturnType<typeof doc>; mode: 'set' | 'update'; data: Record<string, unknown> }[] = [
             {
               ref: doc(db, 'users', user.uid),
+              mode: 'update',
               data: {
                 stationName: nextStation,
                 mediaCategories: nextCategories.slice(0, 40),
@@ -1499,112 +1555,125 @@ export function useBroadcastStore() {
 
           nextMedia.forEach((item) => {
             if (!item?.id) return;
+            const fields = {
+              title: String(item.title || 'Sin título').slice(0, 120),
+              category: item.category,
+              categoryLabel: String(item.categoryLabel || '').slice(0, 60),
+              filePath: String(item.filePath || '').slice(0, 300),
+              durationSec: safeClampInt(item.durationSec, 1, 86400, 60),
+              vmixInputName: String(item.vmixInputName || '').slice(0, 100),
+              allowAdInterrupt: Boolean(item.allowAdInterrupt),
+              isDailyReplaceable: Boolean(item.isDailyReplaceable),
+              dailyWatchFolder: String(item.dailyWatchFolder || '').slice(0, 300),
+              updatedAt: serverTimestamp(),
+            };
+            const exists = existingMediaIds.has(item.id);
             ops.push({
               ref: doc(db, 'users', user.uid, 'mediaItems', item.id),
-              data: {
-                ownerId: user.uid,
-                title: String(item.title || 'Sin título').slice(0, 120),
-                category: item.category,
-                categoryLabel: String(item.categoryLabel || '').slice(0, 60),
-                filePath: String(item.filePath || '').slice(0, 300),
-                durationSec: Math.max(1, Math.min(86400, Math.round(Number(item.durationSec) || 60))),
-                vmixInputName: String(item.vmixInputName || '').slice(0, 100),
-                allowAdInterrupt: Boolean(item.allowAdInterrupt),
-                isDailyReplaceable: Boolean(item.isDailyReplaceable),
-                dailyWatchFolder: String(item.dailyWatchFolder || '').slice(0, 300),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
+              mode: exists ? 'update' : 'set',
+              data: exists ? fields : { ownerId: user.uid, ...fields, createdAt: serverTimestamp() },
             });
           });
 
           nextSeries.forEach((s) => {
             if (!s?.id) return;
+            const fields = {
+              title: String(s.title || '').slice(0, 120),
+              synopsis: String(s.synopsis || '').slice(0, 400),
+              airDays: (s.airDays || []).slice(0, 7),
+              nextEpisodeIndex: safeClampInt(s.nextEpisodeIndex, 0, 1000, 0),
+              episodes: (s.episodes || []).slice(0, 400),
+              updatedAt: serverTimestamp(),
+            };
+            const exists = existingSeriesIds.has(s.id);
             ops.push({
               ref: doc(db, 'users', user.uid, 'series', s.id),
-              data: {
-                ownerId: user.uid,
-                title: String(s.title || '').slice(0, 120),
-                synopsis: String(s.synopsis || '').slice(0, 400),
-                airDays: (s.airDays || []).slice(0, 7),
-                nextEpisodeIndex: Math.max(0, Math.min(1000, Math.round(s.nextEpisodeIndex || 0))),
-                episodes: (s.episodes || []).slice(0, 400),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
+              mode: exists ? 'update' : 'set',
+              data: exists ? fields : { ownerId: user.uid, ...fields, createdAt: serverTimestamp() },
             });
           });
 
           nextPlaylists.forEach((p) => {
             if (!p?.id) return;
+            const fields = {
+              name: String(p.name || '').slice(0, 100),
+              mode: p.mode === 'shuffle' ? 'shuffle' : 'sequential',
+              mediaIds: (p.mediaIds || []).slice(0, 200),
+              targetSlotStart: String(p.targetSlotStart || '00:00').slice(0, 8),
+              targetSlotEnd: String(p.targetSlotEnd || '23:59').slice(0, 8),
+              cutMode: p.cutMode === 'hard_cut' ? 'hard_cut' : 'finish_current',
+              isFillerOnly: Boolean(p.isFillerOnly),
+              updatedAt: serverTimestamp(),
+            };
+            const exists = existingPlaylistIds.has(p.id);
             ops.push({
               ref: doc(db, 'users', user.uid, 'playlists', p.id),
-              data: {
-                ownerId: user.uid,
-                name: String(p.name || '').slice(0, 100),
-                mode: p.mode === 'shuffle' ? 'shuffle' : 'sequential',
-                mediaIds: (p.mediaIds || []).slice(0, 200),
-                targetSlotStart: String(p.targetSlotStart || '00:00').slice(0, 8),
-                targetSlotEnd: String(p.targetSlotEnd || '23:59').slice(0, 8),
-                cutMode: p.cutMode === 'hard_cut' ? 'hard_cut' : 'finish_current',
-                isFillerOnly: Boolean(p.isFillerOnly),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
+              mode: exists ? 'update' : 'set',
+              data: exists ? fields : { ownerId: user.uid, ...fields, createdAt: serverTimestamp() },
             });
           });
 
           nextPods.forEach((pod) => {
             if (!pod?.id) return;
+            const fields = {
+              name: String(pod.name || '').slice(0, 100),
+              introMediaId: String(pod.introMediaId || '').slice(0, 128),
+              outroMediaId: String(pod.outroMediaId || '').slice(0, 128),
+              spotIds: (pod.spotIds || []).slice(0, 50),
+              prerollOverlapSec: safeClampInt(pod.prerollOverlapSec, 0, 15, 0),
+              updatedAt: serverTimestamp(),
+            };
+            const exists = existingPodIds.has(pod.id);
             ops.push({
               ref: doc(db, 'users', user.uid, 'adPods', pod.id),
-              data: {
-                ownerId: user.uid,
-                name: String(pod.name || '').slice(0, 100),
-                introMediaId: String(pod.introMediaId || '').slice(0, 128),
-                outroMediaId: String(pod.outroMediaId || '').slice(0, 128),
-                spotIds: (pod.spotIds || []).slice(0, 50),
-                prerollOverlapSec: Math.max(0, Math.min(15, Math.round(pod.prerollOverlapSec || 0))),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
+              mode: exists ? 'update' : 'set',
+              data: exists ? fields : { ownerId: user.uid, ...fields, createdAt: serverTimestamp() },
             });
           });
 
           nextTemplates.forEach((tpl) => {
             if (!tpl?.id) return;
+            const fields = {
+              name: String(tpl.name || '').slice(0, 100),
+              daysOfWeek: (tpl.daysOfWeek || []).slice(0, 7),
+              slots: (tpl.slots || []).slice(0, 40),
+              adWindows: (tpl.adWindows || []).slice(0, 20),
+              autoFillPlaylistId: String(tpl.autoFillPlaylistId || '').slice(0, 128),
+              updatedAt: serverTimestamp(),
+            };
+            const exists = existingTemplateIds.has(tpl.id);
             ops.push({
               ref: doc(db, 'users', user.uid, 'dayTemplates', tpl.id),
-              data: {
-                ownerId: user.uid,
-                name: String(tpl.name || '').slice(0, 100),
-                daysOfWeek: (tpl.daysOfWeek || []).slice(0, 7),
-                slots: (tpl.slots || []).slice(0, 40),
-                adWindows: (tpl.adWindows || []).slice(0, 20),
-                autoFillPlaylistId: String(tpl.autoFillPlaylistId || '').slice(0, 128),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
+              mode: exists ? 'update' : 'set',
+              data: exists ? fields : { ownerId: user.uid, ...fields, createdAt: serverTimestamp() },
             });
           });
 
           nextDays.forEach((day) => {
             if (!day?.dateKey) return;
             const capped = (day.blocks || []).slice(0, 250);
+            const totalDurationSec = safeClampInt(
+              capped.reduce((acc, b) => acc + Math.round(b.durationSec || 0), 0),
+              0,
+              172800,
+              0
+            );
+            const exists = existingScheduleIds.has(day.dateKey);
             ops.push({
               ref: doc(db, 'users', user.uid, 'scheduleDays', day.dateKey),
-              data: {
-                ownerId: user.uid,
-                dateKey: day.dateKey,
-                blocks: capped,
-                totalDurationSec: Math.max(
-                  0,
-                  Math.min(172800, capped.reduce((acc, b) => acc + Math.round(b.durationSec || 0), 0))
-                ),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
+              mode: exists ? 'update' : 'set',
+              data: exists
+                ? { blocks: capped, totalDurationSec, updatedAt: serverTimestamp() }
+                : {
+                    ownerId: user.uid,
+                    dateKey: day.dateKey,
+                    blocks: capped,
+                    totalDurationSec,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  },
             });
+            if (!exists) existingScheduleIds.add(day.dateKey);
           });
 
           // Commit in chunks safely below Firestore's 500-op batch limit
@@ -1612,11 +1681,11 @@ export function useBroadcastStore() {
           for (let i = 0; i < ops.length; i += chunkSize) {
             const slice = ops.slice(i, i + chunkSize);
             const batch = writeBatch(db);
-            slice.forEach((op, idx) => {
-              if (i === 0 && idx === 0) {
+            slice.forEach((op) => {
+              if (op.mode === 'update') {
                 batch.update(op.ref, op.data);
               } else {
-                batch.set(op.ref, op.data, { merge: true });
+                batch.set(op.ref, op.data);
               }
             });
             try {
@@ -1638,7 +1707,19 @@ export function useBroadcastStore() {
         };
       }
     },
-    [activeOwnerId, isCloudActive, saveVmixConfig, stationName, user, vmixConfig]
+    [
+      activeOwnerId,
+      adPods,
+      dayTemplates,
+      isCloudActive,
+      mediaItems,
+      playlists,
+      saveVmixConfig,
+      seriesList,
+      stationName,
+      user,
+      vmixConfig,
+    ]
   );
 
   const applyCatholicPreset = useCallback(
@@ -1704,39 +1785,52 @@ export function useBroadcastStore() {
           updatedAt: serverTimestamp(),
         });
 
+        const existingMediaIds = new Set(mediaItems.map((m) => m.id));
+        const existingSeriesIds = new Set(seriesList.map((s) => s.id));
+        const existingPlaylistIds = new Set(playlists.map((p) => p.id));
+        const existingTemplateIds = new Set(dayTemplates.map((t) => t.id));
+
         preset.mediaItems.forEach((item) => {
-          batch.set(doc(db, 'users', user.uid, 'mediaItems', item.id), {
-            ownerId: user.uid,
+          const ref = doc(db, 'users', user.uid, 'mediaItems', item.id);
+          const fields = {
             title: item.title.slice(0, 120),
             category: item.category,
             categoryLabel: (item.categoryLabel || '').slice(0, 60),
             filePath: item.filePath.slice(0, 300),
-            durationSec: Math.max(1, Math.min(86400, Math.round(item.durationSec))),
+            durationSec: safeClampInt(item.durationSec, 1, 86400, 60),
             vmixInputName: item.vmixInputName.slice(0, 100),
             allowAdInterrupt: item.allowAdInterrupt,
             isDailyReplaceable: Boolean(item.isDailyReplaceable),
             dailyWatchFolder: (item.dailyWatchFolder || '').slice(0, 300),
-            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (existingMediaIds.has(item.id)) {
+            batch.update(ref, fields);
+          } else {
+            batch.set(ref, { ownerId: user.uid, ...fields, createdAt: serverTimestamp() });
+          }
         });
 
         preset.seriesList.forEach((s) => {
-          batch.set(doc(db, 'users', user.uid, 'series', s.id), {
-            ownerId: user.uid,
+          const ref = doc(db, 'users', user.uid, 'series', s.id);
+          const fields = {
             title: s.title.slice(0, 120),
             synopsis: s.synopsis.slice(0, 400),
             airDays: s.airDays,
-            nextEpisodeIndex: s.nextEpisodeIndex,
+            nextEpisodeIndex: safeClampInt(s.nextEpisodeIndex, 0, 1000, 0),
             episodes: s.episodes,
-            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (existingSeriesIds.has(s.id)) {
+            batch.update(ref, fields);
+          } else {
+            batch.set(ref, { ownerId: user.uid, ...fields, createdAt: serverTimestamp() });
+          }
         });
 
         preset.playlists.forEach((p) => {
-          batch.set(doc(db, 'users', user.uid, 'playlists', p.id), {
-            ownerId: user.uid,
+          const ref = doc(db, 'users', user.uid, 'playlists', p.id);
+          const fields = {
             name: p.name.slice(0, 100),
             mode: p.mode,
             mediaIds: p.mediaIds,
@@ -1744,22 +1838,30 @@ export function useBroadcastStore() {
             targetSlotEnd: p.targetSlotEnd,
             cutMode: p.cutMode,
             isFillerOnly: Boolean(p.isFillerOnly),
-            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (existingPlaylistIds.has(p.id)) {
+            batch.update(ref, fields);
+          } else {
+            batch.set(ref, { ownerId: user.uid, ...fields, createdAt: serverTimestamp() });
+          }
         });
 
         preset.dayTemplates.forEach((tpl) => {
-          batch.set(doc(db, 'users', user.uid, 'dayTemplates', tpl.id), {
-            ownerId: user.uid,
+          const ref = doc(db, 'users', user.uid, 'dayTemplates', tpl.id);
+          const fields = {
             name: tpl.name.slice(0, 100),
             daysOfWeek: tpl.daysOfWeek,
             slots: tpl.slots.slice(0, 40),
             adWindows: (tpl.adWindows || []).slice(0, 20),
             autoFillPlaylistId: tpl.autoFillPlaylistId,
-            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (existingTemplateIds.has(tpl.id)) {
+            batch.update(ref, fields);
+          } else {
+            batch.set(ref, { ownerId: user.uid, ...fields, createdAt: serverTimestamp() });
+          }
         });
 
         normalizedDays.forEach((day) => {

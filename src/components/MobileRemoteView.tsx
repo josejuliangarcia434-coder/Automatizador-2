@@ -86,7 +86,7 @@ export const MobileRemoteView: React.FC = () => {
 
   const liveElapsedSec = useMemo(() => {
     if (!status) return 0;
-    if (!status.isRunning || status.isAdBreak) return status.currentElapsedSec;
+    if (!status.isRunning || !status.elapsedAnchorMs) return status.currentElapsedSec;
     const delta = Math.max(0, Math.floor((nowMs - status.elapsedAnchorMs) / 1000));
     return Math.min(Math.max(1, status.currentDurationSec || 1), status.currentElapsedSec + delta);
   }, [nowMs, status]);
