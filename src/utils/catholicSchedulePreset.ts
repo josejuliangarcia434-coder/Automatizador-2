@@ -690,3 +690,257 @@ export function buildCatholicSchedulePreset(ownerId: string): CatholicPresetBund
     dayTemplates,
   };
 }
+
+export interface UnifiedCatholicPresetResult {
+  template: DayTemplate;
+  newMediaItems: MediaItem[];
+  newSeriesList: Series[];
+  newPlaylists: Playlist[];
+  matchedCount: number;
+  createdCount: number;
+  unmatchedLabels: string[];
+}
+
+function normText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+/**
+ * Builds ONE single unified template ("Parrilla Regular · Única") using per-slot daysOfWeek
+ * for Gozo (Lun/Sáb), Dolor (Mar/Vie), Gloria (Mié/Dom), and Luminosos (Jue).
+ *
+ * By default (`createMissingPlaceholders = false`), it NEVER creates new media items,
+ * series, playlists, or folders — it only links matching items already in the user's library.
+ */
+export function buildUnifiedCatholicTemplate(params: {
+  ownerId: string;
+  mediaItems: MediaItem[];
+  seriesList: Series[];
+  playlists: Playlist[];
+  createMissingPlaceholders?: boolean;
+}): UnifiedCatholicPresetResult {
+  const {
+    ownerId,
+    mediaItems,
+    seriesList,
+    playlists,
+    createMissingPlaceholders = false,
+  } = params;
+
+  const base = buildCatholicSchedulePreset(ownerId);
+  const newMediaItems: MediaItem[] = [];
+  const newSeriesList: Series[] = [];
+  const newPlaylists: Playlist[] = [];
+  const unmatchedLabels: string[] = [];
+  let matchedCount = 0;
+
+  const findExistingMedia = (placeholder: MediaItem, keywords: string[]): MediaItem | undefined => {
+    const exactId = mediaItems.find((m) => m.id === placeholder.id);
+    if (exactId) return exactId;
+    const normTitle = normText(placeholder.title);
+    const exactTitle = mediaItems.find((m) => normText(m.title) === normTitle);
+    if (exactTitle) return exactTitle;
+    return mediaItems.find((m) => {
+      const hay = `${normText(m.title)} ${normText(m.filePath)}`;
+      return keywords.every((kw) => hay.includes(normText(kw)));
+    });
+  };
+
+  const findExistingSeries = (placeholder: Series, keywords: string[]): Series | undefined => {
+    const exactId = seriesList.find((s) => s.id === placeholder.id);
+    if (exactId) return exactId;
+    const normTitle = normText(placeholder.title);
+    const exactTitle = seriesList.find((s) => normText(s.title) === normTitle);
+    if (exactTitle) return exactTitle;
+    return seriesList.find((s) => {
+      const hay = normText(s.title);
+      return keywords.every((kw) => hay.includes(normText(kw)));
+    });
+  };
+
+  const findExistingPlaylist = (
+    placeholder: Playlist,
+    keywords: string[],
+    preferFiller = false
+  ): Playlist | undefined => {
+    const exactId = playlists.find((p) => p.id === placeholder.id);
+    if (exactId) return exactId;
+    if (preferFiller) {
+      const filler = playlists.find((p) => p.isFillerOnly);
+      if (filler) return filler;
+    }
+    const normName = normText(placeholder.name);
+    const exactName = playlists.find((p) => normText(p.name) === normName);
+    if (exactName) return exactName;
+    return playlists.find((p) => {
+      const hay = normText(p.name);
+      return keywords.some((kw) => hay.includes(normText(kw)));
+    });
+  };
+
+  const ensuredMediaMap = new Map<string, string>();
+  const resolveMediaRef = (id: string, keywords: string[], label: string): string => {
+    const placeholder = base.mediaItems.find((m) => m.id === id);
+    if (!placeholder) return '';
+    const existing = findExistingMedia(placeholder, keywords);
+    if (existing) {
+      matchedCount++;
+      return existing.id;
+    }
+    if (!createMissingPlaceholders) {
+      unmatchedLabels.push(label);
+      return '';
+    }
+    if (!ensuredMediaMap.has(placeholder.id)) {
+      newMediaItems.push(placeholder);
+      ensuredMediaMap.set(placeholder.id, placeholder.id);
+    }
+    return placeholder.id;
+  };
+
+  const resolveSeriesRef = (id: string, keywords: string[], label: string): string => {
+    const placeholder = base.seriesList.find((s) => s.id === id);
+    if (!placeholder) return '';
+    const existing = findExistingSeries(placeholder, keywords);
+    if (existing) {
+      matchedCount++;
+      return existing.id;
+    }
+    if (!createMissingPlaceholders) {
+      unmatchedLabels.push(label);
+      return '';
+    }
+    if (!newSeriesList.some((s) => s.id === placeholder.id)) {
+      newSeriesList.push(placeholder);
+    }
+    return placeholder.id;
+  };
+
+  const resolvePlaylistRef = (
+    id: string,
+    keywords: string[],
+    label: string,
+    preferFiller = false
+  ): string => {
+    const placeholder = base.playlists.find((p) => p.id === id);
+    if (!placeholder) return '';
+    const existing = findExistingPlaylist(placeholder, keywords, preferFiller);
+    if (existing) {
+      if (!preferFiller) matchedCount++;
+      return existing.id;
+    }
+    if (!createMissingPlaceholders) {
+      if (!preferFiller) unmatchedLabels.push(label);
+      return '';
+    }
+    if (!newPlaylists.some((p) => p.id === placeholder.id)) {
+      // Ensure referenced placeholder media exist too when creating missing placeholders
+      placeholder.mediaIds.forEach((mid) => {
+        const pm = base.mediaItems.find((m) => m.id === mid);
+        if (pm && !mediaItems.some((m) => m.id === pm.id) && !ensuredMediaMap.has(pm.id)) {
+          newMediaItems.push(pm);
+          ensuredMediaMap.set(pm.id, pm.id);
+        }
+      });
+      newPlaylists.push(placeholder);
+    }
+    return placeholder.id;
+  };
+
+  type SlotSpec = {
+    id: string;
+    startTime: string;
+    endTime?: string;
+    type: 'fixed_media' | 'series' | 'playlist_rotate';
+    refPlaceholderId: string;
+    keywords: string[];
+    label: string;
+    daysOfWeek?: number[];
+  };
+
+  const specs: SlotSpec[] = [
+    { id: 'sl_uni_laudes', startTime: '05:45', endTime: '06:30', type: 'fixed_media', refPlaceholderId: 'med_cat_laudes', keywords: ['laudes'], label: 'Laudes (05:45)' },
+    { id: 'sl_uni_oficio', startTime: '06:30', endTime: '07:00', type: 'fixed_media', refPlaceholderId: 'med_cat_oficio', keywords: ['oficio'], label: 'Oficio de Lectura (06:30)' },
+    { id: 'sl_uni_ros_inf_gozo', startTime: '07:00', endTime: '07:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_inf_gozo', keywords: ['infantil', 'gozo'], label: 'Rosario infantil — Gozo (Lun/Sáb)', daysOfWeek: [0, 5] },
+    { id: 'sl_uni_ros_inf_dolor', startTime: '07:00', endTime: '07:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_inf_dolor', keywords: ['infantil', 'dolor'], label: 'Rosario infantil — Dolor (Mar/Vie)', daysOfWeek: [1, 4] },
+    { id: 'sl_uni_ros_inf_gloria', startTime: '07:00', endTime: '07:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_inf_gloria', keywords: ['infantil', 'gloria'], label: 'Rosario infantil — Gloria (Mié/Dom)', daysOfWeek: [2, 6] },
+    { id: 'sl_uni_ros_inf_lum', startTime: '07:00', endTime: '07:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_inf_luminosos', keywords: ['infantil', 'luminos'], label: 'Rosario infantil — Luminosos (Jue)', daysOfWeek: [3] },
+    { id: 'sl_uni_serie_inf', startTime: '07:30', endTime: '08:00', type: 'series', refPlaceholderId: 'ser_cat_infantil', keywords: ['infantil'], label: 'Serie infantil (07:30)' },
+    { id: 'sl_uni_salvador_am', startTime: '08:00', endTime: '09:00', type: 'fixed_media', refPlaceholderId: 'med_cat_salvador_gomez', keywords: ['salvador'], label: 'Salvador Gómez (08:00)' },
+    { id: 'sl_uni_tercia', startTime: '09:00', endTime: '09:15', type: 'fixed_media', refPlaceholderId: 'med_cat_tercia', keywords: ['tercia'], label: 'Tercia (09:00)' },
+    { id: 'sl_uni_evangelio', startTime: '09:15', endTime: '09:30', type: 'fixed_media', refPlaceholderId: 'med_cat_evangelio', keywords: ['evangelio'], label: 'Evangelio del Día (09:15)' },
+    { id: 'sl_uni_santo', startTime: '09:30', endTime: '10:00', type: 'fixed_media', refPlaceholderId: 'med_cat_santo', keywords: ['santo'], label: 'Santo del Día (09:30)' },
+    { id: 'sl_uni_arturo_am', startTime: '10:00', endTime: '11:00', type: 'fixed_media', refPlaceholderId: 'med_cat_arturo_cornejo', keywords: ['arturo', 'cornejo'], label: 'Arturo Cornejo (10:00)' },
+    { id: 'sl_uni_angelus', startTime: '12:00', type: 'fixed_media', refPlaceholderId: 'med_cat_angelus', keywords: ['angelus'], label: 'Ángelus (12:00)' },
+    { id: 'sl_uni_sexta', startTime: '12:02:39', endTime: '12:30', type: 'fixed_media', refPlaceholderId: 'med_cat_sexta', keywords: ['sexta'], label: 'Sexta (12:02:39)' },
+    { id: 'sl_uni_cinco_min', startTime: '12:30', endTime: '12:35', type: 'fixed_media', refPlaceholderId: 'med_cat_cinco_min', keywords: ['cinco', 'jesus'], label: 'Cinco minutos con Jesús (12:30)' },
+    { id: 'sl_uni_nona', startTime: '15:00', endTime: '15:15', type: 'fixed_media', refPlaceholderId: 'med_cat_nona', keywords: ['nona'], label: 'Nona (15:00)' },
+    { id: 'sl_uni_coronilla', startTime: '15:15', endTime: '15:40', type: 'fixed_media', refPlaceholderId: 'med_cat_coronilla', keywords: ['coronilla'], label: 'Coronilla (15:15)' },
+    { id: 'sl_uni_salvador_pm', startTime: '16:00', endTime: '17:00', type: 'fixed_media', refPlaceholderId: 'med_cat_salvador_gomez', keywords: ['salvador'], label: 'Salvador Gómez (16:00)' },
+    { id: 'sl_uni_visperas', startTime: '17:45', endTime: '18:00', type: 'fixed_media', refPlaceholderId: 'med_cat_visperas', keywords: ['visperas'], label: 'Vísperas (17:45)' },
+    { id: 'sl_uni_ros_ad_gozo', startTime: '18:00', endTime: '18:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_ad_gozo', keywords: ['adultos', 'gozo'], label: 'Rosario adultos — Gozo (Lun/Sáb)', daysOfWeek: [0, 5] },
+    { id: 'sl_uni_ros_ad_dolor', startTime: '18:00', endTime: '18:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_ad_dolor', keywords: ['adultos', 'dolor'], label: 'Rosario adultos — Dolor (Mar/Vie)', daysOfWeek: [1, 4] },
+    { id: 'sl_uni_ros_ad_gloria', startTime: '18:00', endTime: '18:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_ad_gloria', keywords: ['adultos', 'gloria'], label: 'Rosario adultos — Gloria (Mié/Dom)', daysOfWeek: [2, 6] },
+    { id: 'sl_uni_ros_ad_lum', startTime: '18:00', endTime: '18:30', type: 'fixed_media', refPlaceholderId: 'med_cat_rosario_ad_luminosos', keywords: ['adultos', 'luminos'], label: 'Rosario adultos — Luminosos (Jue)', daysOfWeek: [3] },
+    { id: 'sl_uni_arturo_pm', startTime: '18:30', endTime: '19:30', type: 'fixed_media', refPlaceholderId: 'med_cat_arturo_cornejo', keywords: ['arturo', 'cornejo'], label: 'Arturo Cornejo (18:30)' },
+    { id: 'sl_uni_the_chosen', startTime: '20:00', endTime: '21:00', type: 'series', refPlaceholderId: 'ser_cat_the_chosen', keywords: ['chosen'], label: 'The Chosen (20:00)' },
+    { id: 'sl_uni_completas', startTime: '21:00', endTime: '21:30', type: 'fixed_media', refPlaceholderId: 'med_cat_completas', keywords: ['completas'], label: 'Completas (21:00)' },
+    { id: 'sl_uni_peliculas', startTime: '21:30', endTime: '23:50', type: 'playlist_rotate', refPlaceholderId: 'pl_cat_solo_peliculas', keywords: ['pelicula', 'cine'], label: 'Solo películas (21:30–23:50)' },
+  ];
+
+  const slots: DayTemplate['slots'] = [];
+  for (const spec of specs) {
+    let refId = '';
+    if (spec.type === 'fixed_media') {
+      refId = resolveMediaRef(spec.refPlaceholderId, spec.keywords, spec.label);
+    } else if (spec.type === 'series') {
+      refId = resolveSeriesRef(spec.refPlaceholderId, spec.keywords, spec.label);
+    } else {
+      refId = resolvePlaylistRef(spec.refPlaceholderId, spec.keywords, spec.label, false);
+    }
+    if (!refId) continue;
+    slots.push({
+      id: spec.id,
+      startTime: spec.startTime,
+      ...(spec.endTime ? { endTime: spec.endTime } : {}),
+      type: spec.type,
+      isFixedTime: true,
+      refId,
+      adPodId: '',
+      adBreakIntervalMin: 0,
+      ...(spec.daysOfWeek ? { daysOfWeek: spec.daysOfWeek } : {}),
+    });
+  }
+
+  const autoFillPlaylistId = resolvePlaylistRef(
+    'pl_cat_relleno',
+    ['relleno', 'cortinilla', 'bumper'],
+    'Relleno',
+    true
+  );
+
+  const template: DayTemplate = {
+    id: 'tpl_cat_unica',
+    ownerId,
+    name: 'Parrilla Regular · Única (05:45–23:50)',
+    daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    autoFillPlaylistId,
+    adWindows: [],
+    slots,
+  };
+
+  return {
+    template,
+    newMediaItems,
+    newSeriesList,
+    newPlaylists,
+    matchedCount,
+    createdCount: newMediaItems.length + newSeriesList.length + newPlaylists.length,
+    unmatchedLabels,
+  };
+}
+

@@ -89,6 +89,7 @@ export interface TemplateSlot {
   adPodId: string;
   adBreakIntervalMin: number; // 0 = none, e.g. 15 = insert ad pod every 15m
   spotsPerBreak?: number; // 0/undefined = all spots in pod
+  daysOfWeek?: number[]; // undefined/empty/7 items = Diario; e.g. [0,5] = solo Lun y Sáb
 }
 
 export type AdWindowPlacementMode = 'single_spot_rotate' | 'full_pod';

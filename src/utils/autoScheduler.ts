@@ -71,6 +71,7 @@ export interface SmartCustomSlotInput {
   refId: string;
   isFixedTime: boolean;
   allowAds: boolean;
+  daysOfWeek?: number[];
 }
 
 export interface SmartChannelPlanConfig {
@@ -251,6 +252,10 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
 
   // User-defined custom slots (including Series, extra movies, documentaries, etc.)
   for (const cs of validCustomSlots) {
+    const cleanDays =
+      cs.daysOfWeek && cs.daysOfWeek.length > 0 && cs.daysOfWeek.length < 7
+        ? [...new Set(cs.daysOfWeek)].sort((a, b) => a - b)
+        : undefined;
     slots.push({
       id: generateId('sl'),
       startTime: cs.startTime,
@@ -261,6 +266,7 @@ export function buildSmartChannelTemplate(plan: SmartChannelPlanConfig): DayTemp
       adPodId: cs.allowAds ? inlinePodId : '',
       adBreakIntervalMin: cs.allowAds ? inlineInterval : 0,
       ...(cs.allowAds && inlineSpotsPerBreak ? { spotsPerBreak: inlineSpotsPerBreak } : {}),
+      ...(cleanDays ? { daysOfWeek: cleanDays } : {}),
     });
   }
 
@@ -710,9 +716,14 @@ export function generateScheduleRange(
     const blocks: ScheduleBlock[] = [];
 
     if (matchingTemplate) {
-      const sortedSlots = [...matchingTemplate.slots].sort(
-        (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
-      );
+      const sortedSlots = [...matchingTemplate.slots]
+        .filter(
+          (slot) =>
+            !slot.daysOfWeek ||
+            slot.daysOfWeek.length === 0 ||
+            slot.daysOfWeek.includes(dayOfWeek)
+        )
+        .sort((a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime));
 
       for (let i = 0; i < sortedSlots.length; i++) {
         const slot = sortedSlots[i];

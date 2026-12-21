@@ -84,7 +84,16 @@ interface AutoSchedulerViewProps {
   onImportFolderMedia: (items: MediaItem[]) => Promise<MediaItem[]>;
   onSavePlaylist: (pl: Playlist, isNew: boolean) => Promise<void>;
   onSaveAdPod: (pod: AdPod, isNew: boolean) => Promise<void>;
-  onApplyCatholicPreset?: (daysCount: number) => Promise<void>;
+  onApplyCatholicPreset?: (
+    daysCount: number,
+    options?: { createMissingPlaceholders?: boolean }
+  ) => Promise<{
+    matchedCount: number;
+    createdCount: number;
+    unmatchedLabels: string[];
+    generatedDays: number;
+    templateId: string;
+  } | void>;
 }
 
 const ROLE_META: Record<
@@ -240,10 +249,13 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [slotAdPod, setSlotAdPod] = useState(adPods[0]?.id || '');
   const [slotAdInterval, setSlotAdInterval] = useState(20);
   const [slotSpotsPerBreak, setSlotSpotsPerBreak] = useState(2);
+  const [slotDaysOfWeek, setSlotDaysOfWeek] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
   const [slotError, setSlotError] = useState<string | null>(null);
+  const [presetPromptOpen, setPresetPromptOpen] = useState(false);
 
-  // Drag-and-drop catalog & row reorder state for Weekly / Monthly templates
+  // Drag-and-drop catalog & row reorder state for Unified Templates (Daily / Weekly / Monthly)
   const [tplCatalogOpen, setTplCatalogOpen] = useState(true);
+  const [tplCatalogTab, setTplCatalogTab] = useState<'media' | 'series' | 'playlists'>('media');
   const [tplCatalogSearch, setTplCatalogSearch] = useState('');
   const [tplCatalogCatFilter, setTplCatalogCatFilter] = useState<string>('all');
   const [draggingTplMediaId, setDraggingTplMediaId] = useState<string | null>(null);
@@ -555,9 +567,9 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         if (catItems.length === 0) return '';
 
         const targetName = `Cat. ${catName}`;
-        const existingPl = playlists.find(
-          (p) => p.name.toLowerCase() === targetName.toLowerCase()
-        );
+        const existingPl =
+          playlists.find((p) => p.name.toLowerCase() === catName.toLowerCase()) ||
+          playlists.find((p) => p.name.toLowerCase() === targetName.toLowerCase());
         const mediaIds = catItems.map((m) => m.id).slice(0, 200);
         const pl: Playlist = existingPl
           ? {
@@ -885,6 +897,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     setSlotEnd('');
     setSlotFixed(true);
     setSlotWithAds(false);
+    setSlotDaysOfWeek([0, 1, 2, 3, 4, 5, 6]);
   };
 
   const handleStartEditSlot = (slot: TemplateSlot) => {
@@ -899,6 +912,11 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     setSlotAdPod(slot.adPodId || adPods[0]?.id || '');
     setSlotAdInterval(slot.adBreakIntervalMin > 0 ? slot.adBreakIntervalMin : 15);
     setSlotSpotsPerBreak(slot.spotsPerBreak ?? 0);
+    setSlotDaysOfWeek(
+      slot.daysOfWeek && slot.daysOfWeek.length > 0
+        ? [...slot.daysOfWeek].sort((a, b) => a - b)
+        : [0, 1, 2, 3, 4, 5, 6]
+    );
     setSlotError(null);
   };
 
@@ -948,6 +966,11 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     const effectiveInterval = slotWithAds ? Math.max(5, slotAdInterval || 15) : 0;
     const effectiveSpots = slotWithAds && slotSpotsPerBreak > 0 ? slotSpotsPerBreak : undefined;
 
+    const cleanSlotDays =
+      slotDaysOfWeek.length > 0 && slotDaysOfWeek.length < 7
+        ? [...new Set(slotDaysOfWeek)].sort((a, b) => a - b)
+        : undefined;
+
     const payload: TemplateSlot = {
       id: editingSlotId || generateId('sl'),
       startTime: slotStart,
@@ -958,6 +981,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       adPodId: effectivePodId,
       adBreakIntervalMin: effectiveInterval,
       ...(effectiveSpots ? { spotsPerBreak: effectiveSpots } : {}),
+      ...(cleanSlotDays ? { daysOfWeek: cleanSlotDays } : {}),
     };
 
     const nextSlots = editingSlotId
@@ -966,6 +990,63 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
 
     await onSaveTemplate({ ...selectedTpl, slots: nextSlots }, false);
     resetSlotForm();
+  };
+
+  const handleToggleSlotDay = async (slot: TemplateSlot, dayIdx: number) => {
+    if (!selectedTpl) return;
+    const current =
+      slot.daysOfWeek && slot.daysOfWeek.length > 0
+        ? [...slot.daysOfWeek]
+        : [0, 1, 2, 3, 4, 5, 6];
+    const has = current.includes(dayIdx);
+    const next = has ? current.filter((d) => d !== dayIdx) : [...current, dayIdx].sort((a, b) => a - b);
+    if (next.length === 0) return; // keep at least 1 active day
+    const updatedSlots = selectedTpl.slots.map((s) => {
+      if (s.id !== slot.id) return s;
+      if (next.length === 7) {
+        const { daysOfWeek: _removed, ...rest } = s;
+        return rest;
+      }
+      return { ...s, daysOfWeek: next };
+    });
+    await onSaveTemplate({ ...selectedTpl, slots: updatedSlots }, false);
+  };
+
+  const handleSetSlotDaily = async (slot: TemplateSlot) => {
+    if (!selectedTpl) return;
+    const updatedSlots = selectedTpl.slots.map((s) => {
+      if (s.id !== slot.id) return s;
+      const { daysOfWeek: _removed, ...rest } = s;
+      return rest;
+    });
+    await onSaveTemplate({ ...selectedTpl, slots: updatedSlots }, false);
+  };
+
+  const formatSlotDaysLabel = (days?: number[]): string => {
+    if (!days || days.length === 0 || days.length >= 7) return 'Diario';
+    const sorted = [...new Set(days)].sort((a, b) => a - b);
+    if (sorted.length === 5 && [0, 1, 2, 3, 4].every((d) => sorted.includes(d))) return 'Lun–Vie';
+    if (sorted.length === 2 && sorted[0] === 5 && sorted[1] === 6) return 'Sáb–Dom';
+    return sorted.map((d) => DAY_NAMES_SHORT[d]).join(', ');
+  };
+
+  const insertRefIntoTemplate = async (
+    type: 'series' | 'playlist_rotate' | 'playlist',
+    refId: string
+  ) => {
+    if (!selectedTpl) return;
+    const sorted = [...selectedTpl.slots].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const startTimeHHMM = getNextTplEndHHMM(sorted);
+    const newSlot: TemplateSlot = {
+      id: generateId('sl'),
+      startTime: startTimeHHMM,
+      type,
+      isFixedTime: true,
+      refId,
+      adPodId: '',
+      adBreakIntervalMin: 0,
+    };
+    await onSaveTemplate({ ...selectedTpl, slots: [...sorted, newSlot] }, false);
   };
 
   const handleToggleSlotAds = async (slot: TemplateSlot) => {
@@ -1327,10 +1408,10 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       <div className="pb-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-white">
-            Programación por Semana y Meses
+            Programación Diaria, Semanal y Mensual
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Edita libremente tus plantillas, franjas y tramos de publicidad. Al generar puedes elegir qué plantilla aplicar, conservar días editados a mano y dejar vacíos los días sin plantilla.
+            Arma una sola plantilla con tus archivos y carpetas existentes, marcando qué sale <strong className="text-slate-200">Diario</strong> y qué sale en <strong className="text-slate-200">Días específicos</strong>.
           </p>
         </div>
 
@@ -1339,25 +1420,11 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
             <button
               type="button"
               disabled={generating}
-              onClick={() => {
-                void (async () => {
-                  setGenerating(true);
-                  setGenError(null);
-                  try {
-                    await onApplyCatholicPreset(daysCount);
-                    setSmartFeedback({
-                      type: 'ok',
-                      text: `Parrilla regular cargada (05:45–23:50 con Gozo/Dolor/Gloria/Luminosos, Sexta 12:02:39, Serie infantil, The Chosen y Solo películas) y ${daysCount} días generados.`,
-                    });
-                  } finally {
-                    setGenerating(false);
-                  }
-                })();
-              }}
+              onClick={() => setPresetPromptOpen((v) => !v)}
               className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-200 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              Cargar Parrilla Regular (PDF)
+              Parrilla Regular Unificada
             </button>
           )}
           <button
@@ -1370,6 +1437,108 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
           </button>
         </div>
       </div>
+
+      {presetPromptOpen && onApplyCatholicPreset && (
+        <div className="bg-[#0C111B] border border-emerald-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 max-w-2xl">
+            <div className="text-xs font-semibold text-emerald-200">
+              Cargar 1 sola plantilla regular (05:45–23:50) con Gozo/Dolor/Gloria/Luminosos por día
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Usa tus archivos y carpetas actuales sin duplicar nada. Si algún programa no existe aún, elige si dejarlo vacío para asignarlo tú o crear marcadores de ejemplo.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => {
+                void (async () => {
+                  setGenerating(true);
+                  setGenError(null);
+                  setPresetPromptOpen(false);
+                  try {
+                    const res = await onApplyCatholicPreset(daysCount, {
+                      createMissingPlaceholders: false,
+                    });
+                    if (res) {
+                      setSelectedTplId(res.templateId);
+                      setSmartFeedback({
+                        type: res.unmatchedLabels.length > 0 ? 'warn' : 'ok',
+                        text: `Plantilla única cargada sin crear carpetas ni archivos nuevos: ${res.matchedCount} horarios vinculados a tu biblioteca${res.generatedDays > 0 ? ` · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}` : ''}${res.unmatchedLabels.length > 0 ? ` · Sin coincidencia (asígnalos desde tu catálogo): ${res.unmatchedLabels.slice(0, 6).join(', ')}${res.unmatchedLabels.length > 6 ? '…' : ''}` : ''}.`,
+                      });
+                    } else {
+                      setSmartFeedback({
+                        type: 'ok',
+                        text: `Plantilla regular única cargada sin duplicar carpetas (${daysCount} ${daysCount === 1 ? 'día' : 'días'}).`,
+                      });
+                    }
+                  } finally {
+                    setGenerating(false);
+                  }
+                })();
+              }}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg whitespace-nowrap"
+            >
+              Solo mis archivos (sin crear carpetas)
+            </button>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => {
+                void (async () => {
+                  setGenerating(true);
+                  setGenError(null);
+                  setPresetPromptOpen(false);
+                  try {
+                    const res = await onApplyCatholicPreset(daysCount, {
+                      createMissingPlaceholders: true,
+                    });
+                    if (res) {
+                      setSelectedTplId(res.templateId);
+                      setSmartFeedback({
+                        type: 'ok',
+                        text: `Plantilla única cargada: ${res.matchedCount} vinculados a tus archivos + ${res.createdCount} marcadores nuevos para faltantes · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}.`,
+                      });
+                    }
+                  } finally {
+                    setGenerating(false);
+                  }
+                })();
+              }}
+              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium rounded-lg whitespace-nowrap"
+            >
+              Crear ejemplos faltantes
+            </button>
+            <button
+              type="button"
+              onClick={() => setPresetPromptOpen(false)}
+              className="px-2.5 py-2 text-xs text-slate-400 hover:text-white"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!smartOpen && smartFeedback && (
+        <div
+          className={`rounded-lg px-4 py-2.5 text-xs border flex items-center justify-between gap-3 ${
+            smartFeedback.type === 'warn'
+              ? 'bg-amber-950/30 border-amber-700/60 text-amber-200'
+              : 'bg-emerald-950/30 border-emerald-700/60 text-emerald-300'
+          }`}
+        >
+          <span>{smartFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setSmartFeedback(null)}
+            className="text-xs opacity-80 hover:opacity-100 underline shrink-0"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
 
       {/* Smart Folder & Playlist Channel Builder */}
       {smartOpen && (
@@ -1982,6 +2151,66 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                    <div className="col-span-12 flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/70 text-[10px]">
+                      <span className="text-slate-400 mr-1">Emisión:</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSmartCustomSlots((prev) =>
+                            prev.map((row) =>
+                              row.id === cs.id ? { ...row, daysOfWeek: undefined } : row
+                            )
+                          )
+                        }
+                        className={`px-2 py-0.5 rounded border font-medium ${
+                          !cs.daysOfWeek || cs.daysOfWeek.length === 0 || cs.daysOfWeek.length >= 7
+                            ? 'bg-emerald-950/50 border-emerald-500/60 text-emerald-300'
+                            : 'bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Diario
+                      </button>
+                      {DAY_NAMES_SHORT.map((dLabel, dIdx) => {
+                        const active =
+                          !cs.daysOfWeek ||
+                          cs.daysOfWeek.length === 0 ||
+                          cs.daysOfWeek.includes(dIdx);
+                        return (
+                          <button
+                            key={dLabel}
+                            type="button"
+                            onClick={() =>
+                              setSmartCustomSlots((prev) =>
+                                prev.map((row) => {
+                                  if (row.id !== cs.id) return row;
+                                  const base =
+                                    !row.daysOfWeek || row.daysOfWeek.length === 0
+                                      ? [0, 1, 2, 3, 4, 5, 6]
+                                      : [...row.daysOfWeek];
+                                  const next = base.includes(dIdx)
+                                    ? base.filter((x) => x !== dIdx)
+                                    : [...base, dIdx].sort((a, b) => a - b);
+                                  if (next.length === 0) return row;
+                                  return {
+                                    ...row,
+                                    daysOfWeek: next.length === 7 ? undefined : next,
+                                  };
+                                })
+                              )
+                            }
+                            className={`px-1.5 py-0.5 rounded border font-mono ${
+                              active && cs.daysOfWeek && cs.daysOfWeek.length < 7
+                                ? 'bg-amber-950/60 border-amber-500/70 text-amber-300'
+                                : active
+                                ? 'bg-slate-800/70 border-slate-700 text-slate-300'
+                                : 'bg-[#0B0F17] border-slate-800 text-slate-600'
+                            }`}
+                          >
+                            {dLabel.slice(0, 2)}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2031,8 +2260,8 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               {generating
                 ? 'Generando...'
                 : smartSaveMode === 'update' && selectedTpl
-                ? `Actualizar y Generar ${daysCount} Días`
-                : `Armar Plantilla y Generar ${daysCount} Días`}
+                ? `Actualizar y Generar ${daysCount} ${daysCount === 1 ? 'Día' : 'Días'}`
+                : `Armar Plantilla y Generar ${daysCount} ${daysCount === 1 ? 'Día' : 'Días'}`}
             </button>
           </div>
         </div>
@@ -2051,20 +2280,21 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
             />
           </div>
 
-          <div className="md:col-span-3 space-y-1.5">
+          <div className="md:col-span-4 space-y-1.5">
             <label className="text-xs text-slate-300 block">Horizonte</label>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-5 gap-1">
               {[
+                { days: 1, label: '1 Día' },
                 { days: 7, label: '1 Sem' },
                 { days: 14, label: '2 Sem' },
                 { days: 30, label: '1 Mes' },
-                { days: 90, label: '3 Meses' },
+                { days: 90, label: '3 Mes' },
               ].map((opt) => (
                 <button
                   key={opt.days}
                   type="button"
                   onClick={() => setDaysCount(opt.days)}
-                  className={`py-2 px-1.5 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                  className={`py-2 px-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
                     daysCount === opt.days
                       ? 'bg-amber-600 border-amber-500 text-white'
                       : 'bg-[#0B0F17] border-slate-700 text-slate-300 hover:border-slate-600'
@@ -2076,14 +2306,14 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
             </div>
           </div>
 
-          <div className="md:col-span-3 space-y-1.5">
+          <div className="md:col-span-2 space-y-1.5">
             <label className="text-xs text-slate-300 block">Plantilla a aplicar</label>
             <select
               value={forcedTemplateId}
               onChange={(e) => setForcedTemplateId(e.target.value)}
               className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"
             >
-              <option value="">Automático (según días asignados)</option>
+              <option value="">Automático (días asignados)</option>
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
                   Solo: {t.name}
@@ -2119,7 +2349,11 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              {generating ? 'Generando...' : `Generar ${daysCount} Días`}
+              {generating
+                ? 'Generando...'
+                : daysCount === 1
+                ? 'Generar 1 Día'
+                : `Generar ${daysCount} Días`}
             </button>
           </div>
         </div>
@@ -2621,6 +2855,80 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                 </div>
               </div>
 
+              {/* Frequency (Diario vs Días específicos) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-slate-400 mr-1">Emisión:</span>
+                  <button
+                    type="button"
+                    onClick={() => setSlotDaysOfWeek([0, 1, 2, 3, 4, 5, 6])}
+                    className={`px-2 py-0.5 rounded border font-medium transition-colors ${
+                      slotDaysOfWeek.length === 7
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'bg-[#111827] border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    Diario
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSlotDaysOfWeek([0, 1, 2, 3, 4])}
+                    className={`px-2 py-0.5 rounded border font-medium transition-colors ${
+                      slotDaysOfWeek.length === 5 &&
+                      [0, 1, 2, 3, 4].every((d) => slotDaysOfWeek.includes(d))
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : 'bg-[#111827] border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    Lun–Vie
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSlotDaysOfWeek([5, 6])}
+                    className={`px-2 py-0.5 rounded border font-medium transition-colors ${
+                      slotDaysOfWeek.length === 2 &&
+                      slotDaysOfWeek.includes(5) &&
+                      slotDaysOfWeek.includes(6)
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : 'bg-[#111827] border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    Sáb–Dom
+                  </button>
+                  <span className="text-slate-600 px-1">|</span>
+                  {DAY_NAMES_SHORT.map((dLabel, dIdx) => {
+                    const active = slotDaysOfWeek.includes(dIdx);
+                    return (
+                      <button
+                        key={dLabel}
+                        type="button"
+                        onClick={() =>
+                          setSlotDaysOfWeek((prev) => {
+                            if (prev.includes(dIdx)) {
+                              const next = prev.filter((x) => x !== dIdx);
+                              return next.length === 0 ? prev : next;
+                            }
+                            return [...prev, dIdx].sort((a, b) => a - b);
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded border font-mono transition-colors ${
+                          active
+                            ? slotDaysOfWeek.length === 7
+                              ? 'bg-emerald-950/50 border-emerald-600/60 text-emerald-300'
+                              : 'bg-amber-950/60 border-amber-500/70 text-amber-300'
+                            : 'bg-[#111827] border-slate-800 text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        {dLabel.slice(0, 2)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {formatSlotDaysLabel(slotDaysOfWeek)}
+                </span>
+              </div>
+
               {/* Pause option & submit row */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -2731,7 +3039,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               )}
             </form>
 
-            {/* Collapsible Drag-and-Drop Catalog Strip for Weekly / Monthly Templates */}
+            {/* Collapsible Drag-and-Drop Catalog Strip (Videos, Series & existing Playlists — zero auto-created folders) */}
             <div className="bg-[#0B0F17] border border-slate-800 rounded-xl overflow-hidden">
               <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80">
                 <button
@@ -2744,36 +3052,55 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                   ) : (
                     <ChevronDown className="w-4 h-4 text-amber-400" />
                   )}
-                  <span>Arrastrar videos a la plantilla (Semanal / Mensual)</span>
-                  <span className="font-mono text-[10px] text-slate-400 font-normal">
-                    ({filteredTplCatalogMedia.length})
-                  </span>
+                  <span>Agregar desde mi biblioteca (sin crear carpetas)</span>
                 </button>
                 {tplCatalogOpen && (
                   <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-md bg-[#111827] border border-slate-700 p-0.5 text-[10px]">
+                      {[
+                        { id: 'media' as const, label: `Videos (${mediaItems.length})` },
+                        { id: 'series' as const, label: `Series (${seriesList.length})` },
+                        { id: 'playlists' as const, label: `Playlists (${playlists.length})` },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setTplCatalogTab(t.id)}
+                          className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                            tplCatalogTab === t.id
+                              ? 'bg-amber-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
                     <div className="relative">
                       <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={tplCatalogSearch}
                         onChange={(e) => setTplCatalogSearch(e.target.value)}
-                        placeholder="Buscar video..."
-                        className="bg-[#111827] border border-slate-700 rounded pl-7 pr-2 py-1 text-[11px] text-white w-40"
+                        placeholder="Buscar..."
+                        className="bg-[#111827] border border-slate-700 rounded pl-7 pr-2 py-1 text-[11px] text-white w-36"
                       />
                     </div>
-                    <select
-                      value={tplCatalogCatFilter}
-                      onChange={(e) => setTplCatalogCatFilter(e.target.value)}
-                      aria-label="Filtrar catálogo de plantilla"
-                      className="bg-[#111827] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
-                    >
-                      <option value="all">Todas</option>
-                      {mediaCategories.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
+                    {tplCatalogTab === 'media' && (
+                      <select
+                        value={tplCatalogCatFilter}
+                        onChange={(e) => setTplCatalogCatFilter(e.target.value)}
+                        aria-label="Filtrar catálogo de plantilla"
+                        className="bg-[#111827] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                      >
+                        <option value="all">Todas</option>
+                        {mediaCategories.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 )}
               </div>
@@ -2781,52 +3108,137 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               {tplCatalogOpen && (
                 <div className="p-2.5 space-y-2">
                   <div className="text-[10px] text-slate-400 px-1">
-                    Arrastra cualquier video a la tabla para llenar automáticamente los horarios. Esta plantilla se usa al generar tu parrilla <strong className="text-slate-200">Semanal (7 días)</strong> y <strong className="text-slate-200">Mensual (30 días)</strong>.
+                    Usa tus videos, series o playlists existentes en <strong className="text-slate-200">una sola plantilla</strong>. Al agregarlos salen como <strong className="text-emerald-300">Diario</strong> y puedes marcar días específicos en cada fila. Sirve para generar <strong className="text-slate-200">1 Día</strong>, <strong className="text-slate-200">Semanal</strong> o <strong className="text-slate-200">Mensual</strong>.
                   </div>
-                  {filteredTplCatalogMedia.length === 0 ? (
-                    <div className="text-[11px] text-slate-500 text-center py-2">
-                      Sin videos para este filtro.
-                    </div>
-                  ) : (
-                    <div className="flex gap-2 overflow-x-auto pb-1">
-                      {filteredTplCatalogMedia.slice(0, 40).map((m) => (
-                        <div
-                          key={m.id}
-                          draggable
-                          onDragStart={(e) => {
-                            setDraggingTplMediaId(m.id);
-                            setDraggingSlotId(null);
-                            e.dataTransfer.setData('application/x-canalflow-tpl-media', m.id);
-                            e.dataTransfer.effectAllowed = 'copy';
-                          }}
-                          onDragEnd={clearTplDragState}
-                          className={`shrink-0 w-48 bg-[#111827] border rounded-lg px-2 py-1.5 flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-colors select-none ${
-                            draggingTplMediaId === m.id
-                              ? 'border-amber-500 bg-amber-950/20 opacity-75'
-                              : 'border-slate-800 hover:border-amber-500/60'
-                          }`}
-                        >
-                          <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-medium text-white truncate">
-                              {m.title}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-mono truncate">
-                              {formatDurationCompact(m.durationSec)} · {getItemCategoryLabel(m)}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void insertMediaIntoTemplate(m.id, null)}
-                            title={`Agregar "${m.title}" al final`}
-                            className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
+                  {tplCatalogTab === 'media' &&
+                    (filteredTplCatalogMedia.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 text-center py-2">
+                        Sin videos para este filtro.
+                      </div>
+                    ) : (
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {filteredTplCatalogMedia.slice(0, 40).map((m) => (
+                          <div
+                            key={m.id}
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggingTplMediaId(m.id);
+                              setDraggingSlotId(null);
+                              e.dataTransfer.setData('application/x-canalflow-tpl-media', m.id);
+                              e.dataTransfer.effectAllowed = 'copy';
+                            }}
+                            onDragEnd={clearTplDragState}
+                            className={`shrink-0 w-48 bg-[#111827] border rounded-lg px-2 py-1.5 flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-colors select-none ${
+                              draggingTplMediaId === m.id
+                                ? 'border-amber-500 bg-amber-950/20 opacity-75'
+                                : 'border-slate-800 hover:border-amber-500/60'
+                            }`}
                           >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                            <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-medium text-white truncate">
+                                {m.title}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono truncate">
+                                {formatDurationCompact(m.durationSec)} · {getItemCategoryLabel(m)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void insertMediaIntoTemplate(m.id, null)}
+                              title={`Agregar "${m.title}" como Diario`}
+                              className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+
+                  {tplCatalogTab === 'series' && (() => {
+                    const q = tplCatalogSearch.trim().toLowerCase();
+                    const list = seriesList.filter(
+                      (s) => !q || s.title.toLowerCase().includes(q)
+                    );
+                    return list.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 text-center py-2">
+                        No hay series cargadas.
+                      </div>
+                    ) : (
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {list.map((s) => (
+                          <div
+                            key={s.id}
+                            className="shrink-0 w-52 bg-[#111827] border border-slate-800 hover:border-amber-500/60 rounded-lg px-2.5 py-1.5 flex items-center gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-medium text-white truncate">
+                                {s.title}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono truncate">
+                                Serie · {s.episodes.length} episodios
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void insertRefIntoTemplate('series', s.id)}
+                              title={`Agregar serie "${s.title}"`}
+                              className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
+                  {tplCatalogTab === 'playlists' && (() => {
+                    const q = tplCatalogSearch.trim().toLowerCase();
+                    const list = playlists.filter(
+                      (p) => !q || p.name.toLowerCase().includes(q)
+                    );
+                    return list.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 text-center py-2">
+                        No hay playlists creadas.
+                      </div>
+                    ) : (
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {list.map((p) => (
+                          <div
+                            key={p.id}
+                            className="shrink-0 w-56 bg-[#111827] border border-slate-800 hover:border-amber-500/60 rounded-lg px-2.5 py-1.5 flex items-center gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-medium text-white truncate">
+                                {p.name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono truncate">
+                                {p.mediaIds.length} videos · {p.isFillerOnly ? 'Relleno' : 'Playlist'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void insertRefIntoTemplate('playlist_rotate', p.id)}
+                              title={`Agregar "${p.name}" (1 video rotativo al día)`}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white text-[10px] font-medium shrink-0"
+                            >
+                              +1/día
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void insertRefIntoTemplate('playlist', p.id)}
+                              title={`Agregar "${p.name}" como bloque continuo`}
+                              className="p-1 rounded bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white transition-colors shrink-0"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -2883,6 +3295,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     <th className="py-2 px-3">Horario</th>
                     <th className="py-2 px-3">Tipo</th>
                     <th className="py-2 px-3">Contenido Asignado</th>
+                    <th className="py-2 px-3">Días de Emisión</th>
                     <th className="py-2 px-3">Pausas</th>
                     <th className="py-2 px-3 text-right">Acciones</th>
                   </tr>
@@ -2890,7 +3303,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                 <tbody className="divide-y divide-slate-800/60">
                   {selectedTpl.slots.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-5 px-3 text-center text-slate-500">
+                      <td colSpan={7} className="py-5 px-3 text-center text-slate-500">
                         <div
                           className={`py-4 rounded-lg border-2 border-dashed transition-colors ${
                             isTplTableDropOver
@@ -2898,7 +3311,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                               : 'border-slate-700/80'
                           }`}
                         >
-                          Arrastra un video aquí para empezar esta plantilla (se aplicará a los días semanales/mensuales) o usa el formulario de arriba.
+                          Arrastra un video o agrega una serie/playlist arriba para empezar esta plantilla (sirve para 1 día, semanal y mensual).
                         </div>
                       </td>
                     </tr>
@@ -2907,6 +3320,10 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                       .sort((a, b) => a.startTime.localeCompare(b.startTime))
                       .map((slot) => {
                         const isDropRow = dropTargetSlotId === slot.id;
+                        const isDailySlot =
+                          !slot.daysOfWeek ||
+                          slot.daysOfWeek.length === 0 ||
+                          slot.daysOfWeek.length >= 7;
                         return (
                           <React.Fragment key={slot.id}>
                           <tr
@@ -2969,6 +3386,42 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3 font-medium text-white">
                               {resolveRefName(slot)}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSetSlotDaily(slot)}
+                                  title="Marcar para salir todos los días"
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                                    isDailySlot
+                                      ? 'bg-emerald-950/50 border-emerald-600/60 text-emerald-300'
+                                      : 'bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-emerald-300'
+                                  }`}
+                                >
+                                  Diario
+                                </button>
+                                {DAY_NAMES_SHORT.map((dl, di) => {
+                                  const on = isDailySlot || Boolean(slot.daysOfWeek?.includes(di));
+                                  return (
+                                    <button
+                                      key={dl}
+                                      type="button"
+                                      onClick={() => void handleToggleSlotDay(slot, di)}
+                                      title={`Activar/desactivar ${dl}`}
+                                      className={`w-5 h-5 rounded text-[9px] font-mono border transition-colors ${
+                                        on && !isDailySlot
+                                          ? 'bg-amber-950/60 border-amber-500/70 text-amber-300'
+                                          : on
+                                          ? 'bg-slate-800/50 border-slate-700/70 text-slate-300 hover:border-amber-500/50'
+                                          : 'bg-[#0B0F17] border-slate-800 text-slate-600 hover:text-slate-300'
+                                      }`}
+                                    >
+                                      {['L', 'M', 'X', 'J', 'V', 'S', 'D'][di]}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </td>
                             <td className="py-2.5 px-3 font-mono text-[11px]">
                               <button
@@ -3047,7 +3500,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                             );
                             return (
                               <tr className="bg-sky-950/15 border-t border-sky-700/40">
-                                <td colSpan={6} className="p-3 space-y-2.5">
+                                <td colSpan={7} className="p-3 space-y-2.5">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
                                       <span className="font-semibold text-sky-300">

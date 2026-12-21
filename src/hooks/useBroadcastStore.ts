@@ -39,7 +39,7 @@ import {
   VmixConfig,
 } from '../types/broadcast';
 import { generateScheduleRange } from '../utils/autoScheduler';
-import { buildCatholicSchedulePreset } from '../utils/catholicSchedulePreset';
+import { buildUnifiedCatholicTemplate } from '../utils/catholicSchedulePreset';
 import { inspectAndMeasureDailyMedia } from '../utils/localMediaScanner';
 import { getItemCategoryLabel } from '../utils/mediaCategories';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
@@ -2609,34 +2609,59 @@ export function useBroadcastStore() {
   );
 
   const applyCatholicPreset = useCallback(
-    async (daysCount = 7) => {
-      const preset = buildCatholicSchedulePreset(activeOwnerId);
+    async (
+      daysCount = 7,
+      options?: { createMissingPlaceholders?: boolean }
+    ): Promise<{
+      matchedCount: number;
+      createdCount: number;
+      unmatchedLabels: string[];
+      generatedDays: number;
+      templateId: string;
+    }> => {
+      const createMissingPlaceholders = Boolean(options?.createMissingPlaceholders);
+      const unified = buildUnifiedCatholicTemplate({
+        ownerId: activeOwnerId,
+        mediaItems,
+        seriesList,
+        playlists,
+        createMissingPlaceholders,
+      });
 
       const mergeById = <T extends { id: string }>(existing: T[], incoming: T[]): T[] => {
+        if (incoming.length === 0) return existing;
         const map = new Map<string, T>();
         existing.forEach((item) => map.set(item.id, item));
         incoming.forEach((item) => map.set(item.id, item));
         return Array.from(map.values());
       };
 
-      const nextMedia = mergeById(mediaItems, preset.mediaItems);
-      const nextSeries = mergeById(seriesList, preset.seriesList);
-      const nextPlaylists = mergeById(playlists, preset.playlists);
-      const nextTemplates = mergeById(dayTemplates, preset.dayTemplates);
-      const nextCategories = mergeCategories(mediaCategories, nextMedia);
+      const nextMedia = mergeById(mediaItems, unified.newMediaItems);
+      const nextSeries = mergeById(seriesList, unified.newSeriesList);
+      const nextPlaylists = mergeById(playlists, unified.newPlaylists);
+      const nextTemplates = mergeById(dayTemplates, [unified.template]);
+      // Only merge categories when we actually created new placeholder items — never pollute user's folders otherwise
+      const nextCategories =
+        unified.newMediaItems.length > 0
+          ? mergeCategories(mediaCategories, unified.newMediaItems)
+          : mediaCategories;
 
-      const gen = generateScheduleRange({
-        ownerId: activeOwnerId,
-        startDateKey: getDateKey(new Date()),
-        daysCount: Math.max(1, Math.min(31, Math.round(daysCount))),
-        templates: preset.dayTemplates,
-        mediaItems: nextMedia,
-        seriesList: nextSeries,
-        playlists: nextPlaylists,
-        adPods,
-        advanceSeriesCursors: false,
-        dayEndLimit: '23:50',
-      });
+      const gen =
+        unified.template.slots.length > 0
+          ? generateScheduleRange({
+              ownerId: activeOwnerId,
+              startDateKey: getDateKey(new Date()),
+              daysCount: Math.max(1, Math.min(31, Math.round(daysCount))),
+              templates: [unified.template],
+              mediaItems: nextMedia,
+              seriesList: nextSeries,
+              playlists: nextPlaylists,
+              adPods,
+              advanceSeriesCursors: false,
+              dayEndLimit: '23:50',
+              forcedTemplateId: unified.template.id,
+            })
+          : { days: [] as ScheduleDay[] };
 
       const normalizedDays = gen.days.map((d) => ({
         ...d,
@@ -2652,31 +2677,37 @@ export function useBroadcastStore() {
         ),
       }));
 
-      setMediaCategories(nextCategories);
-      setMediaItems(nextMedia);
-      setSeriesList(nextSeries);
-      setPlaylists(nextPlaylists);
+      if (unified.newMediaItems.length > 0) {
+        setMediaCategories(nextCategories);
+        setMediaItems(nextMedia);
+      }
+      if (unified.newSeriesList.length > 0) setSeriesList(nextSeries);
+      if (unified.newPlaylists.length > 0) setPlaylists(nextPlaylists);
       setDayTemplates(nextTemplates);
-      setScheduleDays((prev) => {
-        const map = new Map(prev.map((d) => [d.dateKey, d]));
-        normalizedDays.forEach((d) => map.set(d.dateKey, d));
-        return Array.from(map.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
-      });
+      if (normalizedDays.length > 0) {
+        setScheduleDays((prev) => {
+          const map = new Map(prev.map((d) => [d.dateKey, d]));
+          normalizedDays.forEach((d) => map.set(d.dateKey, d));
+          return Array.from(map.values()).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+        });
+      }
 
       if (isCloudActive && user) {
         const batch = writeBatch(db);
 
-        batch.update(doc(db, 'users', user.uid), {
-          mediaCategories: nextCategories,
-          updatedAt: serverTimestamp(),
-        });
+        if (unified.newMediaItems.length > 0) {
+          batch.update(doc(db, 'users', user.uid), {
+            mediaCategories: nextCategories,
+            updatedAt: serverTimestamp(),
+          });
+        }
 
         const existingMediaIds = new Set(mediaItems.map((m) => m.id));
         const existingSeriesIds = new Set(seriesList.map((s) => s.id));
         const existingPlaylistIds = new Set(playlists.map((p) => p.id));
         const existingTemplateIds = new Set(dayTemplates.map((t) => t.id));
 
-        preset.mediaItems.forEach((item) => {
+        unified.newMediaItems.forEach((item) => {
           const ref = doc(db, 'users', user.uid, 'mediaItems', item.id);
           const fields = {
             title: item.title.slice(0, 120),
@@ -2697,7 +2728,7 @@ export function useBroadcastStore() {
           }
         });
 
-        preset.seriesList.forEach((s) => {
+        unified.newSeriesList.forEach((s) => {
           const ref = doc(db, 'users', user.uid, 'series', s.id);
           const fields = {
             title: s.title.slice(0, 120),
@@ -2714,7 +2745,7 @@ export function useBroadcastStore() {
           }
         });
 
-        preset.playlists.forEach((p) => {
+        unified.newPlaylists.forEach((p) => {
           const ref = doc(db, 'users', user.uid, 'playlists', p.id);
           const fields = {
             name: p.name.slice(0, 100),
@@ -2733,22 +2764,21 @@ export function useBroadcastStore() {
           }
         });
 
-        preset.dayTemplates.forEach((tpl) => {
-          const ref = doc(db, 'users', user.uid, 'dayTemplates', tpl.id);
-          const fields = {
-            name: tpl.name.slice(0, 100),
-            daysOfWeek: tpl.daysOfWeek,
-            slots: tpl.slots.slice(0, 40),
-            adWindows: (tpl.adWindows || []).slice(0, 20),
-            autoFillPlaylistId: tpl.autoFillPlaylistId,
-            updatedAt: serverTimestamp(),
-          };
-          if (existingTemplateIds.has(tpl.id)) {
-            batch.update(ref, fields);
-          } else {
-            batch.set(ref, { ownerId: user.uid, ...fields, createdAt: serverTimestamp() });
-          }
-        });
+        const tpl = unified.template;
+        const tplRef = doc(db, 'users', user.uid, 'dayTemplates', tpl.id);
+        const tplFields = {
+          name: tpl.name.slice(0, 100),
+          daysOfWeek: tpl.daysOfWeek,
+          slots: tpl.slots.slice(0, 40),
+          adWindows: (tpl.adWindows || []).slice(0, 20),
+          autoFillPlaylistId: tpl.autoFillPlaylistId,
+          updatedAt: serverTimestamp(),
+        };
+        if (existingTemplateIds.has(tpl.id)) {
+          batch.update(tplRef, tplFields);
+        } else {
+          batch.set(tplRef, { ownerId: user.uid, ...tplFields, createdAt: serverTimestamp() });
+        }
 
         normalizedDays.forEach((day) => {
           const ref = doc(db, 'users', user.uid, 'scheduleDays', day.dateKey);
@@ -2777,6 +2807,14 @@ export function useBroadcastStore() {
           handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/catholicPreset`);
         }
       }
+
+      return {
+        matchedCount: unified.matchedCount,
+        createdCount: unified.createdCount,
+        unmatchedLabels: unified.unmatchedLabels,
+        generatedDays: normalizedDays.length,
+        templateId: unified.template.id,
+      };
     },
     [
       activeOwnerId,
