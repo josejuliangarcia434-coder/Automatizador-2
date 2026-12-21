@@ -77,7 +77,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Sistema',
     items: [
       { id: 'cleanup', label: 'Limpieza y Remanentes', icon: Eraser },
-      { id: 'system', label: 'Sistema v3', icon: ShieldCheck },
+      { id: 'system', label: 'Sistema y Audio', icon: ShieldCheck },
       { id: 'remote', label: 'Control Móvil', icon: Smartphone, operatorAllowed: true },
     ],
   },
@@ -116,30 +116,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       className={`${
-        collapsed ? 'w-[72px]' : 'w-[248px]'
-      } shrink-0 bg-[#0E131D] border-r border-slate-800/80 flex flex-col justify-between select-none transition-all duration-200`}
+        collapsed ? 'w-[72px]' : 'w-[244px]'
+      } shrink-0 bg-[#0C0E13] border-r border-white/[0.07] flex flex-col justify-between select-none transition-all duration-200`}
     >
       <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Station Identity & Master Clock */}
         <div
           className={`${
             collapsed ? 'px-2.5 py-4' : 'px-4 py-4'
-          } border-b border-slate-800/80 space-y-3`}
+          } border-b border-white/[0.07] space-y-3`}
         >
           {collapsed ? (
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-2.5">
               <button
                 type="button"
                 onClick={onToggleCollapse}
                 title="Expandir menú lateral"
                 aria-label="Expandir menú lateral"
-                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
               >
                 <PanelLeftOpen className="w-4 h-4" />
               </button>
               <div
                 className={`w-2.5 h-2.5 rounded-full ${
-                  isOnAir ? 'bg-red-500 animate-pulse' : 'bg-slate-600'
+                  isOnAir ? 'bg-rose-500 animate-pulse' : 'bg-slate-700'
                 }`}
                 title={isOnAir ? 'Al Aire' : 'En Espera'}
               />
@@ -155,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     value={nameDraft}
                     onChange={(e) => setNameDraft(e.target.value)}
                     aria-label="Nombre del canal"
-                    className="min-w-0 flex-1 bg-[#080B12] border border-amber-500/70 rounded px-2 py-1 text-xs font-medium text-white focus:outline-none"
+                    className="min-w-0 flex-1 bg-[#08090C] border border-amber-500/70 rounded px-2 py-1 text-xs font-medium text-white focus:outline-none"
                   />
                   <button
                     type="submit"
@@ -193,7 +193,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       }}
                       title="Cambiar nombre del canal"
                       aria-label="Cambiar nombre del canal"
-                      className="p-1 text-slate-400 hover:text-amber-400 rounded transition-colors"
+                      className="p-1 text-slate-500 hover:text-amber-400 rounded transition-colors"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
@@ -203,7 +203,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={onToggleCollapse}
                         title="Contraer menú lateral"
                         aria-label="Contraer menú lateral"
-                        className="hidden lg:inline-flex p-1 text-slate-400 hover:text-white rounded transition-colors"
+                        className="hidden lg:inline-flex p-1 text-slate-500 hover:text-white rounded transition-colors"
                       >
                         <PanelLeftClose className="w-3.5 h-3.5" />
                       </button>
@@ -212,14 +212,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
 
-              <div className="bg-[#080B12] border border-slate-800/90 rounded-xl px-3.5 py-2.5">
-                <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-500">
+              <div className="bg-[#090A0D] border border-white/[0.07] rounded-lg px-3.5 py-2.5">
+                <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-slate-500">
                   <span>Reloj Maestro</span>
-                  <span className={isOnAir ? 'text-red-400 font-semibold' : 'text-slate-500'}>
-                    {isOnAir ? (isAdBreak ? 'Tanda' : 'Al Aire') : 'Listo'}
+                  <span
+                    className={`flex items-center gap-1.5 font-semibold ${
+                      isOnAir
+                        ? isAdBreak
+                          ? 'text-amber-400'
+                          : 'text-rose-400'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {isOnAir && (
+                      <span
+                        className={`inline-block w-1.5 h-1.5 rounded-full ${
+                          isAdBreak ? 'bg-amber-400' : 'bg-rose-500 animate-pulse'
+                        }`}
+                      />
+                    )}
+                    {isOnAir ? (isAdBreak ? 'Tanda' : 'On Air') : 'Listo'}
                   </span>
                 </div>
-                <div className="font-mono text-2xl font-semibold tracking-wider text-white tabular-nums mt-0.5">
+                <div className="font-mono text-[26px] leading-tight font-semibold tracking-wider text-white tabular-nums mt-0.5">
                   {clockStr}
                 </div>
               </div>
@@ -235,7 +250,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <div key={group.label} className="space-y-1">
                 {!collapsed && (
-                  <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <div className="px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
                     {group.label}
                   </div>
                 )}
@@ -251,10 +266,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         title={collapsed ? item.label : undefined}
                         className={`w-full flex items-center ${
                           collapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
-                        } rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap text-left ${
+                        } rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 text-left ${
                           active
-                            ? 'bg-slate-800/95 text-white border border-slate-700/80'
-                            : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/40 border border-transparent'
+                            ? 'bg-white/[0.07] text-white border border-white/[0.1]'
+                            : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] border border-transparent'
                         }`}
                       >
                         <Icon
@@ -272,7 +287,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Operator Mode & vMix Connection Summary */}
-      <div className="p-2.5 border-t border-slate-800/80 space-y-2">
+      <div className="p-2.5 border-t border-white/[0.07] space-y-2">
         {onToggleOperatorLock && (
           <button
             type="button"
@@ -286,10 +301,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
             className={`w-full flex items-center ${
               collapsed ? 'justify-center px-2 py-2' : 'justify-between px-3 py-2'
-            } rounded-lg text-xs font-medium border transition-colors ${
+            } rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
               operatorLocked
-                ? 'bg-amber-950/40 border-amber-600/60 text-amber-200'
-                : 'bg-[#111827] hover:bg-slate-800/80 border-slate-800 text-slate-300'
+                ? 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+                : 'bg-[#101218] hover:bg-white/[0.05] border-white/[0.07] text-slate-300'
             }`}
           >
             <span className="flex items-center gap-2 min-w-0">
@@ -305,7 +320,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </span>
             {!collapsed && (
-              <span className="text-[10px] font-mono opacity-80 shrink-0">
+              <span className="text-[10px] font-mono text-slate-500 shrink-0">
                 {operatorLocked ? (hasPin ? 'PIN' : 'ON') : 'OFF'}
               </span>
             )}
@@ -318,19 +333,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           title={collapsed ? `Salida vMix · ${vmixConfig.host}:${vmixConfig.port}` : undefined}
           className={`w-full ${
             collapsed ? 'p-2 flex justify-center' : 'text-left px-3 py-2.5 space-y-0.5'
-          } rounded-lg bg-[#111827] hover:bg-slate-800/80 border border-slate-800 transition-colors`}
+          } rounded-lg bg-[#101218] hover:bg-white/[0.05] border border-white/[0.07] transition-colors`}
         >
           {collapsed ? (
             <span
               className={`w-2.5 h-2.5 rounded-full ${
-                vmixConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                vmixConnected ? 'bg-emerald-500' : 'bg-amber-500'
               }`}
             />
           ) : (
             <>
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-200">Salida vMix</span>
-                <span className={vmixConnected ? 'text-emerald-400 font-medium' : 'text-amber-400'}>
+              <div className="flex items-center justify-between text-xs gap-2">
+                <span className="font-medium text-slate-200 whitespace-nowrap">Salida vMix</span>
+                <span
+                  className={`whitespace-nowrap shrink-0 font-medium ${
+                    vmixConnected ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
                   {vmixConfig.connectionMode === 'simulator'
                     ? 'Simulador'
                     : vmixConnected
@@ -338,7 +357,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : 'Sin enlace'}
                 </span>
               </div>
-              <div className="font-mono text-[11px] text-slate-400 truncate">
+              <div className="font-mono text-[11px] text-slate-500 truncate">
                 {vmixConfig.host}:{vmixConfig.port}
               </div>
             </>

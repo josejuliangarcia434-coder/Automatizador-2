@@ -48,6 +48,28 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxItems && (arr.size() == 0 || arr[0] is map);
     }
 
+    function isValidWorkspacePrefs(data) {
+      return data.keys().hasAll([
+          'ownerId', 'broadcastDayStartHour', 'overlayRules',
+          'audioCategoryPresets', 'mediaTrims', 'trafficConfig',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'broadcastDayStartHour', 'overlayRules',
+          'audioCategoryPresets', 'mediaTrims', 'trafficConfig',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.broadcastDayStartHour is int && data.broadcastDayStartHour >= 0 && data.broadcastDayStartHour <= 8
+        && data.overlayRules is map && data.overlayRules.size() <= 10
+        && data.audioCategoryPresets is map && data.audioCategoryPresets.size() <= 10
+        && data.mediaTrims is map && data.mediaTrims.size() <= 400
+        && data.trafficConfig is map && data.trafficConfig.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Entity Validators
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'stationName', 'createdAt', 'updatedAt'])
@@ -536,6 +558,28 @@ service cloud.firestore {
           && incoming().status in ['executed', 'failed', 'expired']
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resultMessage', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(commandId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /workspacePrefs/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(prefId)
+          && isOwner(userId)
+          && isValidWorkspacePrefs(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(prefId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && isValidWorkspacePrefs(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'broadcastDayStartHour', 'overlayRules', 'audioCategoryPresets',
+            'mediaTrims', 'trafficConfig', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(prefId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
     }
   }

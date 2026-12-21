@@ -22,6 +22,12 @@ import {
 } from './timecode';
 import { selectTrafficSpotsForBreak, TrafficConfig } from './trafficConfig';
 import { sortSeriesEpisodes } from './seriesOrder';
+import {
+  getEffectiveTrimmedDuration,
+  getEpisodeTrim,
+  getMediaTrim,
+  loadV3Settings,
+} from './v3WorkspacePrefs';
 
 export interface AutoGenerateParams {
   ownerId: string;
@@ -53,6 +59,7 @@ export interface AutoGenerateResult {
     skippedUnassignedDays: number;
     preservedExistingDays: number;
     skippedAdBreaks: number;
+    skippedAdBreakDetails?: string[];
   };
 }
 
@@ -303,6 +310,7 @@ function distributeAdWindowsIntoDay(
   addedCues: number;
   addedStandaloneBlocks: number;
   skippedBreaks: number;
+  skippedBreakDetails: string[];
 } {
   let working = [...initialBlocks].sort(
     (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
@@ -310,6 +318,7 @@ function distributeAdWindowsIntoDay(
   let addedCues = 0;
   let addedStandaloneBlocks = 0;
   let skippedBreaks = 0;
+  const skippedBreakDetails: string[] = [];
   const dailySpotPlays: Record<string, number> = {};
 
   const sortedWindows = [...adWindows].sort(
@@ -320,13 +329,21 @@ function distributeAdWindowsIntoDay(
     const pod = adPodMap.get(win.adPodId);
     const count = Math.min(24, Math.max(0, Math.round(win.count)));
     if (!pod || count <= 0) {
-      if (count > 0) skippedBreaks += count;
+      if (count > 0) {
+        skippedBreaks += count;
+        skippedBreakDetails.push(
+          `${dateKey || ''} ${win.startTime}-${win.endTime}: Tanda eliminada o sin spots (${count})`
+        );
+      }
       continue;
     }
     const winStart = timecodeToSeconds(win.startTime);
     const winEnd = Math.min(maxDayEndSec, timecodeToSeconds(win.endTime));
     if (winEnd - winStart < 60) {
       skippedBreaks += count;
+      skippedBreakDetails.push(
+        `${dateKey || ''} ${win.startTime}-${win.endTime} (${pod.name}): Ventana menor a 1 min`
+      );
       continue;
     }
 
@@ -334,6 +351,9 @@ function distributeAdWindowsIntoDay(
     for (let k = 0; k < count; k++) {
       if (working.length >= 245) {
         skippedBreaks++;
+        skippedBreakDetails.push(
+          `${dateKey || ''} ${win.startTime}-${win.endTime} (${pod.name}): Límite de 245 bloques`
+        );
         continue;
       }
       const targetSec = Math.round(winStart + step * (k + 1));
@@ -411,6 +431,9 @@ function distributeAdWindowsIntoDay(
       }
       if (breakMedia.length === 0) {
         skippedBreaks++;
+        skippedBreakDetails.push(
+          `${dateKey || ''} ${secondsToTimecode(targetSec)} (${pod.name}): Sin spots elegibles por reglas`
+        );
         continue;
       }
 
@@ -437,6 +460,9 @@ function distributeAdWindowsIntoDay(
       }
       if (coverIdx === -1) {
         skippedBreaks++;
+        skippedBreakDetails.push(
+          `${dateKey || ''} ${secondsToTimecode(targetSec)} (${pod.name}): Sin bloque anfitrión en la ventana`
+        );
         continue;
       }
 
@@ -477,6 +503,9 @@ function distributeAdWindowsIntoDay(
       const totalAdDur = breakMedia.reduce((acc, m) => acc + m.durationSec, 0);
       if (totalAdDur <= 0) {
         skippedBreaks++;
+        skippedBreakDetails.push(
+          `${dateKey || ''} ${secondsToTimecode(targetSec)} (${pod.name}): Duración total de tanda 0s`
+        );
         continue;
       }
 
@@ -542,6 +571,9 @@ function distributeAdWindowsIntoDay(
 
       if (insertStartSec + totalAdDur > boundarySec) {
         skippedBreaks++;
+        skippedBreakDetails.push(
+          `${dateKey || ''} ${secondsToTimecode(targetSec)} (${pod.name}): Sin espacio antes del siguiente bloque fijo`
+        );
         continue;
       }
 
@@ -596,6 +628,7 @@ function distributeAdWindowsIntoDay(
     addedCues,
     addedStandaloneBlocks,
     skippedBreaks,
+    skippedBreakDetails,
   };
 }
 
@@ -653,6 +686,7 @@ export function generateScheduleRange(
   let skippedUnassignedDays = 0;
   let preservedExistingDays = 0;
   let skippedAdBreaks = 0;
+  const skippedAdBreakDetails: string[] = [];
 
   for (let d = 0; d < daysCount; d++) {
     const dateKey = addDaysToDateKey(startDateKey, d);
@@ -693,12 +727,17 @@ export function generateScheduleRange(
         const allowManualMidRoll =
           slot.adBreakIntervalMin > 0 || Boolean(slot.adPodId);
 
+        const v3Prefs = loadV3Settings();
         if (slot.type === 'fixed_media') {
           const media = mediaMap.get(slot.refId);
           if (media) {
+            const effDur = getEffectiveTrimmedDuration(
+              media.durationSec,
+              getMediaTrim(media.id, v3Prefs)
+            );
             const allowInterrupt = allowManualMidRoll ? media.allowAdInterrupt : false;
             const adBreaks = buildAdBreaks(
-              media.durationSec,
+              effDur,
               slot.adPodId,
               slot.adBreakIntervalMin,
               allowInterrupt,
@@ -707,7 +746,7 @@ export function generateScheduleRange(
             blocks.push({
               id: generateId('blk'),
               startTime: secondsToTimecode(slotStartSec),
-              durationSec: media.durationSec,
+              durationSec: effDur,
               title: media.title,
               subtitle: slot.isFixedTime ? 'Emisión en horario fijo' : 'Programa programado',
               category: media.category,
@@ -717,6 +756,7 @@ export function generateScheduleRange(
               vmixInputName: media.vmixInputName,
               mediaId: media.id,
               allowAdInterrupt: allowInterrupt,
+              adCueEstimated: adBreaks.length > 0 && slot.adBreakIntervalMin > 0,
               adBreaks,
             });
             if (slot.isFixedTime) fixedBlocks++;
@@ -730,9 +770,13 @@ export function generateScheduleRange(
             const epIdx = cursor % orderedEps.length;
             const ep = orderedEps[epIdx];
             seriesCursors[series.id] = cursor + 1;
+            const effEpDur = getEffectiveTrimmedDuration(
+              ep.durationSec,
+              getEpisodeTrim(series.id, ep.id, v3Prefs)
+            );
 
             const adBreaks = buildAdBreaks(
-              ep.durationSec,
+              effEpDur,
               slot.adPodId,
               slot.adBreakIntervalMin,
               allowManualMidRoll,
@@ -742,7 +786,7 @@ export function generateScheduleRange(
             blocks.push({
               id: generateId('blk'),
               startTime: secondsToTimecode(slotStartSec),
-              durationSec: ep.durationSec,
+              durationSec: effEpDur,
               title: series.title,
               subtitle: `T${ep.season}·E${String(ep.episodeNumber).padStart(2, '0')} — ${ep.title}`,
               category: 'program',
@@ -751,8 +795,10 @@ export function generateScheduleRange(
               filePath: ep.filePath,
               vmixInputName: ep.vmixInputName,
               seriesId: series.id,
+              episodeId: ep.id,
               episodeIndex: epIdx,
               allowAdInterrupt: allowManualMidRoll,
+              adCueEstimated: adBreaks.length > 0 && slot.adBreakIntervalMin > 0,
               adBreaks,
             });
             if (slot.isFixedTime) fixedBlocks++;
@@ -776,8 +822,12 @@ export function generateScheduleRange(
                 allowManualMidRoll || (hasWindows && media.category === 'movie')
                   ? media.allowAdInterrupt
                   : false;
-              const adBreaks = buildAdBreaks(
+              const effRotDur = getEffectiveTrimmedDuration(
                 media.durationSec,
+                getMediaTrim(media.id, v3Prefs)
+              );
+              const adBreaks = buildAdBreaks(
+                effRotDur,
                 slot.adPodId,
                 slot.adBreakIntervalMin,
                 allowInterrupt,
@@ -786,7 +836,7 @@ export function generateScheduleRange(
               blocks.push({
                 id: generateId('blk'),
                 startTime: secondsToTimecode(slotStartSec),
-                durationSec: media.durationSec,
+                durationSec: effRotDur,
                 title: media.title,
                 subtitle: `Rotación · ${playlist.name}`,
                 category: media.category,
@@ -797,6 +847,7 @@ export function generateScheduleRange(
                 mediaId: media.id,
                 playlistId: playlist.id,
                 allowAdInterrupt: allowInterrupt,
+                adCueEstimated: adBreaks.length > 0 && slot.adBreakIntervalMin > 0,
                 adBreaks,
               });
               if (slot.isFixedTime) fixedBlocks++;
@@ -992,11 +1043,16 @@ export function generateScheduleRange(
       adBreakCues += distributed.addedCues;
       standaloneAdBlocks += distributed.addedStandaloneBlocks;
       skippedAdBreaks += distributed.skippedBreaks;
+      skippedAdBreakDetails.push(...distributed.skippedBreakDetails);
     } else if (matchingTemplate?.adWindows && matchingTemplate.adWindows.length > 0) {
-      skippedAdBreaks += matchingTemplate.adWindows.reduce(
+      const cnt = matchingTemplate.adWindows.reduce(
         (acc, w) => acc + Math.max(0, Math.round(w.count || 0)),
         0
       );
+      skippedAdBreaks += cnt;
+      if (cnt > 0) {
+        skippedAdBreakDetails.push(`${dateKey}: No hay tandas publicitarias configuradas (${cnt})`);
+      }
     }
 
     const totalDurationSec = dayBlocks.reduce((acc, b) => acc + b.durationSec, 0);
@@ -1025,6 +1081,7 @@ export function generateScheduleRange(
       skippedUnassignedDays,
       preservedExistingDays,
       skippedAdBreaks,
+      skippedAdBreakDetails: skippedAdBreakDetails.slice(0, 40),
     },
   };
 }

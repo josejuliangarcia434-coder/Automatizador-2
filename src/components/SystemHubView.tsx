@@ -20,6 +20,7 @@ import {
 import { MediaItem, Series } from '../types/broadcast';
 import {
   ActivityEntry,
+  AudioCategoryPresets,
   clearActivityLog,
   clearAdminPin,
   clearAllTrash,
@@ -32,6 +33,8 @@ import {
   removeTrashEntry,
   setAdminPin,
   TrashEntry,
+  updateAudioCategoryPresets,
+  updateBroadcastDayStartHour,
   updateOverlayRules,
   verifyWorkspaceFilesOnDisk,
 } from '../utils/v3WorkspacePrefs';
@@ -48,6 +51,7 @@ interface SystemHubViewProps {
     newDurationSec?: number
   ) => Promise<void>;
   onPinChanged?: () => void;
+  onOperationalPrefsChanged?: () => void;
 }
 
 const KIND_LABELS: Record<TrashEntry['kind'], string> = {
@@ -77,9 +81,16 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
   onRelinkMediaPath,
   onRelinkSeriesEpisodePath,
   onPinChanged,
+  onOperationalPrefsChanged,
 }) => {
-  const [subTab, setSubTab] = useState<'disk' | 'trash' | 'overlays' | 'pin' | 'activity'>('disk');
+  const [subTab, setSubTab] = useState<'broadcast' | 'disk' | 'trash' | 'overlays' | 'pin' | 'activity'>('broadcast');
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Broadcast Day & Audio Presets
+  const [dayStartHour, setDayStartHour] = useState<number>(() => loadV3Settings().broadcastDayStartHour);
+  const [audioPresets, setAudioPresets] = useState<AudioCategoryPresets>(
+    () => loadV3Settings().audioCategoryPresets
+  );
 
   // Disk checker
   const [diskBusy, setDiskBusy] = useState(false);
@@ -190,7 +201,8 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
   const handleToggleOverlayRule = (key: keyof OverlayAutoRules) => {
     const next = updateOverlayRules({ [key]: !overlayRules[key] }).overlayRules;
     setOverlayRules(next);
-    setNotice('Regla automática de logo guardada.');
+    onOperationalPrefsChanged?.();
+    setNotice('Regla automática de logo guardada y sincronizada.');
   };
 
   const handleSavePin = async (e: React.FormEvent) => {
@@ -237,6 +249,7 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
         <div className="flex flex-wrap gap-1.5">
           {(
             [
+              { id: 'broadcast', label: 'Jornada y Audio', icon: Activity },
               { id: 'disk', label: 'Archivos PC', icon: HardDrive },
               { id: 'trash', label: `Papelera (${trash.length})`, icon: Undo2 },
               { id: 'overlays', label: 'Logo Auto', icon: Layers },
@@ -279,6 +292,113 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
             Cerrar
           </button>
         </div>
+      )}
+
+      {/* 0. Broadcast Day Rollover & Audio Category Presets (Synced PC <-> Mobile) */}
+      {subTab === 'broadcast' && (
+        <section className="bg-[#101218] border border-white/[0.07] rounded-xl p-5 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-4 border-b border-white/[0.07]">
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Jornada de emisión y balance de audio
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Sincronizado en la nube entre PC y Móvil. Permite cruzar medianoche sin cortar programas nocturnos.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-emerald-400 shrink-0">
+              Nube PC ↔ Móvil
+            </span>
+          </div>
+
+          <div className="space-y-2 max-w-md">
+            <label className="text-xs font-medium text-slate-200 block">
+              Hora de inicio del día de emisión
+            </label>
+            <select
+              value={dayStartHour}
+              onChange={(e) => {
+                const h = Number(e.target.value) || 0;
+                setDayStartHour(h);
+                updateBroadcastDayStartHour(h);
+                onOperationalPrefsChanged?.();
+                setNotice(`Día de emisión configurado para iniciar a las ${String(h).padStart(2, '0')}:00.`);
+              }}
+              className="w-full bg-[#090A0D] border border-white/10 rounded-lg px-3 py-2 text-xs font-mono text-white"
+            >
+              {[0, 3, 4, 5, 6, 7, 8].map((h) => (
+                <option key={h} value={h}>
+                  {String(h).padStart(2, '0')}:00 — {String((h + 23) % 24).padStart(2, '0')}:59
+                  {h === 5 ? ' (Recomendado TV)' : h === 0 ? ' (Medianoche)' : ''}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500">
+              Los programas emitidos después de medianoche y antes de esta hora siguen perteneciendo a la jornada anterior.
+            </p>
+          </div>
+
+          <div className="space-y-3 pt-2 border-t border-white/[0.07]">
+            <div>
+              <h3 className="text-xs font-semibold text-white">
+                Balance de audio por categoría (0–100% en vMix)
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Ajuste automático de nivel al enviar cada tipo de contenido al aire (evita comerciales más altos que el programa).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {(
+                [
+                  { key: 'program', label: 'Programas / Series' },
+                  { key: 'movie', label: 'Películas' },
+                  { key: 'ad', label: 'Publicidad / Spots' },
+                  { key: 'bumper', label: 'Cortos / Relleno' },
+                  { key: 'live', label: 'Señal En Vivo' },
+                ] as const
+              ).map((item) => (
+                <div
+                  key={item.key}
+                  className="bg-[#090A0D] border border-white/[0.07] rounded-lg p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-200 font-medium">{item.label}</span>
+                    <span className="font-mono text-amber-400 tabular-nums">
+                      {audioPresets[item.key]}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={audioPresets[item.key]}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setAudioPresets((prev) => ({ ...prev, [item.key]: val }));
+                    }}
+                    onMouseUp={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      updateAudioCategoryPresets({ [item.key]: val });
+                      onOperationalPrefsChanged?.();
+                      setNotice(`Nivel de ${item.label} fijado en ${val}%.`);
+                    }}
+                    onTouchEnd={(e) => {
+                      const val = Number((e.target as HTMLInputElement).value);
+                      updateAudioCategoryPresets({ [item.key]: val });
+                      onOperationalPrefsChanged?.();
+                    }}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="text-[11px] text-slate-500 pt-2 border-t border-white/[0.07]">
+            <strong className="text-slate-300">Sincronizado en la nube:</strong> cortes IN/OUT, reglas de logo, día de emisión, niveles por categoría y reglas de tráfico.{' '}
+            <strong className="text-slate-300">Solo esta PC:</strong> PIN de cabina, verificador de rutas en disco, papelera e historial local.
+          </div>
+        </section>
       )}
 
       {/* 1. Disk Verifier */}

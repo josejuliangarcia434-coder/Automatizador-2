@@ -3,6 +3,7 @@ import {
   DayTemplate,
   MediaItem,
   Playlist,
+  ScheduleBlock,
   ScheduleDay,
   Series,
 } from '../types/broadcast';
@@ -45,9 +46,19 @@ export interface ActivityEntry {
   detail: string;
 }
 
+export interface AudioCategoryPresets {
+  program: number;
+  movie: number;
+  ad: number;
+  bumper: number;
+  live: number;
+}
+
 export interface V3SettingsState {
   mediaTrims: Record<string, MediaTrimPoints>;
   overlayRules: OverlayAutoRules;
+  broadcastDayStartHour: number;
+  audioCategoryPresets: AudioCategoryPresets;
   adminPinHash: string | null;
   adminPinSalt: string | null;
   mobileAlertLeadMin: number;
@@ -68,9 +79,19 @@ export const DEFAULT_OVERLAY_AUTO_RULES: OverlayAutoRules = {
   hideOnBumpers: true,
 };
 
+export const DEFAULT_AUDIO_CATEGORY_PRESETS: AudioCategoryPresets = {
+  program: 100,
+  movie: 100,
+  ad: 92,
+  bumper: 95,
+  live: 100,
+};
+
 export const DEFAULT_V3_SETTINGS: V3SettingsState = {
   mediaTrims: {},
   overlayRules: { ...DEFAULT_OVERLAY_AUTO_RULES },
+  broadcastDayStartHour: 5,
+  audioCategoryPresets: { ...DEFAULT_AUDIO_CATEGORY_PRESETS },
   adminPinHash: null,
   adminPinSalt: null,
   mobileAlertLeadMin: 10,
@@ -103,6 +124,13 @@ export function loadV3Settings(): V3SettingsState {
           if (s > 0 || e > 0) trims[id] = { trimStartSec: s, trimEndSec: e };
         });
       }
+      const rawAudio = (p.audioCategoryPresets || {}) as Partial<AudioCategoryPresets>;
+      const clampVol = (v: unknown, fb: number) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fb;
+        return Math.max(0, Math.min(100, Math.round(n)));
+      };
+      const rawStartHour = Number(p.broadcastDayStartHour);
       return {
         mediaTrims: trims,
         overlayRules: {
@@ -112,6 +140,16 @@ export function loadV3Settings(): V3SettingsState {
           hideOnLive: typeof rawRules.hideOnLive === 'boolean' ? rawRules.hideOnLive : false,
           hideOnBumpers:
             typeof rawRules.hideOnBumpers === 'boolean' ? rawRules.hideOnBumpers : true,
+        },
+        broadcastDayStartHour: Number.isFinite(rawStartHour)
+          ? Math.max(0, Math.min(8, Math.round(rawStartHour)))
+          : 5,
+        audioCategoryPresets: {
+          program: clampVol(rawAudio.program, DEFAULT_AUDIO_CATEGORY_PRESETS.program),
+          movie: clampVol(rawAudio.movie, DEFAULT_AUDIO_CATEGORY_PRESETS.movie),
+          ad: clampVol(rawAudio.ad, DEFAULT_AUDIO_CATEGORY_PRESETS.ad),
+          bumper: clampVol(rawAudio.bumper, DEFAULT_AUDIO_CATEGORY_PRESETS.bumper),
+          live: clampVol(rawAudio.live, DEFAULT_AUDIO_CATEGORY_PRESETS.live),
         },
         adminPinHash: typeof p.adminPinHash === 'string' && p.adminPinHash ? p.adminPinHash : null,
         adminPinSalt: typeof p.adminPinSalt === 'string' && p.adminPinSalt ? p.adminPinSalt : null,
@@ -128,6 +166,7 @@ export function loadV3Settings(): V3SettingsState {
   return {
     ...DEFAULT_V3_SETTINGS,
     overlayRules: { ...DEFAULT_OVERLAY_AUTO_RULES },
+    audioCategoryPresets: { ...DEFAULT_AUDIO_CATEGORY_PRESETS },
     mediaTrims: {},
   };
 }
@@ -175,6 +214,56 @@ export function getEffectiveTrimmedDuration(
   return Math.max(1, base - Math.max(0, trim.trimStartSec) - Math.max(0, trim.trimEndSec));
 }
 
+export function getEpisodeTrimKey(seriesId: string, episodeId: string): string {
+  return `${seriesId}__${episodeId}`;
+}
+
+export function getEpisodeTrim(
+  seriesId: string | undefined,
+  episodeId: string | undefined,
+  settings?: V3SettingsState
+): MediaTrimPoints {
+  if (!seriesId || !episodeId) return { trimStartSec: 0, trimEndSec: 0 };
+  return getMediaTrim(getEpisodeTrimKey(seriesId, episodeId), settings);
+}
+
+export function getBlockTrim(
+  block: Pick<ScheduleBlock, 'sourceType' | 'mediaId' | 'seriesId' | 'episodeId'> | undefined,
+  settings?: V3SettingsState
+): MediaTrimPoints {
+  if (!block) return { trimStartSec: 0, trimEndSec: 0 };
+  if (block.sourceType === 'series_episode' && block.seriesId && block.episodeId) {
+    return getEpisodeTrim(block.seriesId, block.episodeId, settings);
+  }
+  if (block.mediaId) {
+    return getMediaTrim(block.mediaId, settings);
+  }
+  return { trimStartSec: 0, trimEndSec: 0 };
+}
+
+export function getEffectiveBlockDurationSec(
+  block: Pick<ScheduleBlock, 'sourceType' | 'mediaId' | 'seriesId' | 'episodeId' | 'durationSec'>,
+  settings?: V3SettingsState
+): number {
+  if (block.sourceType === 'live') return Math.max(1, Math.round(block.durationSec || 1));
+  const trim = getBlockTrim(block, settings);
+  return getEffectiveTrimmedDuration(block.durationSec, trim);
+}
+
+export function getCategoryVolumePreset(
+  sourceType: ScheduleBlock['sourceType'],
+  category: ScheduleBlock['category'],
+  settings?: V3SettingsState
+): number {
+  const src = settings || loadV3Settings();
+  const presets = src.audioCategoryPresets || DEFAULT_AUDIO_CATEGORY_PRESETS;
+  if (sourceType === 'live') return presets.live;
+  if (category === 'ad') return presets.ad;
+  if (category === 'bumper') return presets.bumper;
+  if (category === 'movie') return presets.movie;
+  return presets.program;
+}
+
 export function updateOverlayRules(patch: Partial<OverlayAutoRules>): V3SettingsState {
   const cur = loadV3Settings();
   return saveV3Settings({
@@ -182,6 +271,98 @@ export function updateOverlayRules(patch: Partial<OverlayAutoRules>): V3Settings
     overlayRules: {
       ...cur.overlayRules,
       ...patch,
+    },
+  });
+}
+
+export function updateBroadcastDayStartHour(hour: number): V3SettingsState {
+  const cur = loadV3Settings();
+  const safe = Math.max(0, Math.min(8, Math.round(Number(hour) || 0)));
+  return saveV3Settings({ ...cur, broadcastDayStartHour: safe });
+}
+
+export function updateAudioCategoryPresets(
+  patch: Partial<AudioCategoryPresets>
+): V3SettingsState {
+  const cur = loadV3Settings();
+  const clampVol = (v: unknown, fb: number) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fb;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  };
+  return saveV3Settings({
+    ...cur,
+    audioCategoryPresets: {
+      program: clampVol(patch.program, cur.audioCategoryPresets.program),
+      movie: clampVol(patch.movie, cur.audioCategoryPresets.movie),
+      ad: clampVol(patch.ad, cur.audioCategoryPresets.ad),
+      bumper: clampVol(patch.bumper, cur.audioCategoryPresets.bumper),
+      live: clampVol(patch.live, cur.audioCategoryPresets.live),
+    },
+  });
+}
+
+export interface SyncableOperationalPrefs {
+  mediaTrims: Record<string, MediaTrimPoints>;
+  overlayRules: OverlayAutoRules;
+  broadcastDayStartHour: number;
+  audioCategoryPresets: AudioCategoryPresets;
+}
+
+export function extractSyncablePrefs(settings?: V3SettingsState): SyncableOperationalPrefs {
+  const src = settings || loadV3Settings();
+  return {
+    mediaTrims: { ...src.mediaTrims },
+    overlayRules: { ...src.overlayRules },
+    broadcastDayStartHour: src.broadcastDayStartHour,
+    audioCategoryPresets: { ...src.audioCategoryPresets },
+  };
+}
+
+export function mergeSyncablePrefs(incoming: Partial<SyncableOperationalPrefs>): V3SettingsState {
+  const cur = loadV3Settings();
+  const nextTrims: Record<string, MediaTrimPoints> = {};
+  if (incoming.mediaTrims && typeof incoming.mediaTrims === 'object') {
+    Object.entries(incoming.mediaTrims).forEach(([id, val]) => {
+      if (!val || typeof val !== 'object') return;
+      const s = Math.max(0, Math.round(Number(val.trimStartSec) || 0));
+      const e = Math.max(0, Math.round(Number(val.trimEndSec) || 0));
+      if (s > 0 || e > 0) nextTrims[id] = { trimStartSec: s, trimEndSec: e };
+    });
+  }
+  const rules = incoming.overlayRules || cur.overlayRules;
+  const rawHour = Number(incoming.broadcastDayStartHour);
+  const rawAudio = incoming.audioCategoryPresets || cur.audioCategoryPresets;
+  const clampVol = (v: unknown, fb: number) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fb;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  };
+  return saveV3Settings({
+    ...cur,
+    mediaTrims: incoming.mediaTrims ? nextTrims : cur.mediaTrims,
+    overlayRules: {
+      showOnPrograms:
+        typeof rules.showOnPrograms === 'boolean'
+          ? rules.showOnPrograms
+          : cur.overlayRules.showOnPrograms,
+      hideOnAds: typeof rules.hideOnAds === 'boolean' ? rules.hideOnAds : cur.overlayRules.hideOnAds,
+      hideOnLive:
+        typeof rules.hideOnLive === 'boolean' ? rules.hideOnLive : cur.overlayRules.hideOnLive,
+      hideOnBumpers:
+        typeof rules.hideOnBumpers === 'boolean'
+          ? rules.hideOnBumpers
+          : cur.overlayRules.hideOnBumpers,
+    },
+    broadcastDayStartHour: Number.isFinite(rawHour)
+      ? Math.max(0, Math.min(8, Math.round(rawHour)))
+      : cur.broadcastDayStartHour,
+    audioCategoryPresets: {
+      program: clampVol(rawAudio.program, cur.audioCategoryPresets.program),
+      movie: clampVol(rawAudio.movie, cur.audioCategoryPresets.movie),
+      ad: clampVol(rawAudio.ad, cur.audioCategoryPresets.ad),
+      bumper: clampVol(rawAudio.bumper, cur.audioCategoryPresets.bumper),
+      live: clampVol(rawAudio.live, cur.audioCategoryPresets.live),
     },
   });
 }

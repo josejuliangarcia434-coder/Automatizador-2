@@ -6,6 +6,20 @@ import {
   timecodeToSeconds,
 } from './timecode';
 import { TrafficConfig } from './trafficConfig';
+import { getBlockTrim, getEffectiveTrimmedDuration, loadV3Settings } from './v3WorkspacePrefs';
+
+function getTrimmedBlockTotalSec(
+  blk: ScheduleBlock,
+  adPodMap: Map<string, AdPod>,
+  mediaMap: Map<string, MediaItem>
+): number {
+  const v3 = loadV3Settings();
+  const baseDur =
+    blk.sourceType === 'live'
+      ? Math.max(1, blk.durationSec || 1)
+      : getEffectiveTrimmedDuration(blk.durationSec, getBlockTrim(blk, v3));
+  return computeBlockTotalDurationWithAds({ ...blk, durationSec: baseDur }, adPodMap, mediaMap);
+}
 
 export interface BroadcastDaypart {
   id: string;
@@ -150,7 +164,7 @@ export function auditScheduleDay247(
 
   const intervals: { start: number; end: number; block: ScheduleBlock }[] = sorted.map((blk) => {
     const start = Math.max(0, timecodeToSeconds(blk.startTime));
-    const dur = Math.max(1, computeBlockTotalDurationWithAds(blk, adPodMap, mediaMap));
+    const dur = Math.max(1, getTrimmedBlockTotalSec(blk, adPodMap, mediaMap));
     return { start, end: start + dur, block: blk };
   });
 
@@ -342,7 +356,7 @@ export function fillScheduleGapsWithPool(params: {
     if (i >= sorted.length - 1) continue;
 
     const curStart = timecodeToSeconds(cur.startTime);
-    const curEnd = curStart + Math.max(1, computeBlockTotalDurationWithAds(cur, adPodMap, mediaMap));
+    const curEnd = curStart + Math.max(1, getTrimmedBlockTotalSec(cur, adPodMap, mediaMap));
     const nxtStart = timecodeToSeconds(sorted[i + 1].startTime);
     let gap = nxtStart - curEnd;
     let fillCursorSec = curEnd;
@@ -420,25 +434,50 @@ export function injectTopOfHourIdents(params: {
       .map((b) => Math.floor((timecodeToSeconds(b.startTime) + 120) / 3600))
   );
 
+  const working = sorted.map((b) => ({ ...b }));
   const toAdd: ScheduleBlock[] = [];
+  const identDur = Math.max(5, Math.min(ident.durationSec || 10, 30));
+
   for (let h = firstHour; h <= lastHour; h++) {
     if (existingIdentHours.has(h)) continue;
     const targetSec = h * 3600;
-    // Skip if a live broadcast covers the top of the hour
-    const blockedByLive = sorted.some(
-      (b) =>
-        b.sourceType === 'live' &&
-        timecodeToSeconds(b.startTime) <= targetSec &&
-        timecodeToSeconds(b.startTime) + b.durationSec > targetSec
-    );
-    if (blockedByLive) continue;
+    const startSec = Math.max(0, targetSec - identDur);
 
-    // Place ident 15s before the hour mark if not at 00:00
-    const startSec = Math.max(0, targetSec - Math.min(ident.durationSec, 30));
+    // Skip if a live or fixed block overlaps the ident slot (never cut fixed/live anchors)
+    const blocked = working.some((b) => {
+      const bStart = timecodeToSeconds(b.startTime);
+      const bEnd = bStart + b.durationSec;
+      const overlaps = bStart < targetSec && bEnd > startSec;
+      if (!overlaps) return false;
+      return b.sourceType === 'live' || b.isFixedTime;
+    });
+    if (blocked) continue;
+
+    // Trim any non-fixed preceding block that bleeds into [startSec, targetSec] so there is zero overlap
+    let skippedDueToShort = false;
+    for (let i = 0; i < working.length; i++) {
+      const b = working[i];
+      const bStart = timecodeToSeconds(b.startTime);
+      const bEnd = bStart + b.durationSec;
+      if (bStart < targetSec && bEnd > startSec) {
+        if (bStart >= startSec) {
+          skippedDueToShort = true;
+          break;
+        }
+        const trimmedDur = startSec - bStart;
+        if (trimmedDur < 15) {
+          skippedDueToShort = true;
+          break;
+        }
+        working[i] = { ...b, durationSec: trimmedDur };
+      }
+    }
+    if (skippedDueToShort) continue;
+
     toAdd.push({
       id: generateId('blk'),
       startTime: secondsToTimecode(startSec),
-      durationSec: Math.max(5, ident.durationSec),
+      durationSec: identDur,
       title: ident.title,
       subtitle: 'ID de Estación (Top of Hour :00)',
       category: 'bumper',
@@ -454,7 +493,7 @@ export function injectTopOfHourIdents(params: {
 
   if (toAdd.length === 0) return { updatedDay: day, addedCount: 0 };
 
-  const merged = [...sorted, ...toAdd].sort(
+  const merged = [...working, ...toAdd].sort(
     (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
   );
   return {

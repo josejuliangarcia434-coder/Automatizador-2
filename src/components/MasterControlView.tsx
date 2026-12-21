@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Shield,
   ShieldAlert,
   Square,
   Terminal,
@@ -32,11 +33,12 @@ import {
   computeBlockTotalDurationWithAds,
   formatDateSpanish,
   formatDurationCompact,
-  getDateKey,
+  getBroadcastDateKey,
   secondsToTimecode,
   timecodeToSeconds,
 } from '../utils/timecode';
 import { getLiturgicalDayInfo, LiturgicalColorId } from '../utils/liturgicalCalendar';
+import { loadV3Settings } from '../utils/v3WorkspacePrefs';
 
 const LITURGICAL_DOT_CLASS: Record<LiturgicalColorId, string> = {
   morado: 'bg-violet-500',
@@ -75,6 +77,9 @@ interface MasterControlViewProps {
   vmixConnected?: boolean;
   onUpdateBgClockPrefs?: (patch: Partial<BackgroundClockPrefs>) => void;
   onSyncToWallClockNow?: () => void;
+  onToggleLiveHold?: () => void;
+  onConfirmPendingFixed?: () => void;
+  onDismissPendingFixed?: () => void;
 }
 
 interface PreflightIssue {
@@ -120,13 +125,19 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   vmixConnected,
   onUpdateBgClockPrefs,
   onSyncToWallClockNow,
+  onToggleLiveHold,
+  onConfirmPendingFixed,
+  onDismissPendingFixed,
 }) => {
   const [selectedAdPodId, setSelectedAdPodId] = useState<string>(adPods[0]?.id || '');
   const [showLogs, setShowLogs] = useState(false);
   const [preflightBusy, setPreflightBusy] = useState(false);
   const [preflightReport, setPreflightReport] = useState<PreflightReport | null>(null);
 
-  const liturgical = getLiturgicalDayInfo(activeDay?.dateKey || getDateKey(new Date()));
+  const dayStartHour = loadV3Settings().broadcastDayStartHour;
+  const liturgical = getLiturgicalDayInfo(
+    activeDay?.dateKey || getBroadcastDateKey(new Date(), dayStartHour)
+  );
 
   const runPreflightCheck = async () => {
     setPreflightBusy(true);
@@ -236,28 +247,28 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
   const effectivePodId = selectedAdPodId || adPods[0]?.id || '';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Top Action Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
-        <div className="flex items-center gap-4">
-          <div>
-            <h1 className="font-display text-xl font-semibold text-white">
-              Control Maestro de Emisión
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-4 min-w-0">
+          <div className="min-w-0">
+            <h1 className="font-display text-[22px] font-semibold tracking-tight text-white">
+              Control Maestro
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
               {activeDay ? formatDateSpanish(activeDay.dateKey) : 'Sin fecha activa'} ·{' '}
               {activeDay?.blocks.length || 0} bloques programados
             </p>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
               <span
-                className={`inline-block w-2 h-2 rounded-full shrink-0 ${LITURGICAL_DOT_CLASS[liturgical.color]}`}
+                className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${LITURGICAL_DOT_CLASS[liturgical.color]}`}
                 aria-hidden="true"
               />
-              <span className="font-medium text-white">{liturgical.seasonLabel}</span>
+              <span className="font-medium text-slate-200">{liturgical.seasonLabel}</span>
               {liturgical.feastName && (
                 <span className="text-amber-300 font-medium">· {liturgical.feastName}</span>
               )}
-              <span className="text-slate-400">· {liturgical.rosaryMysteries}</span>
+              <span>· {liturgical.rosaryMysteries}</span>
             </div>
           </div>
           {scheduleDays.length > 0 && (
@@ -265,7 +276,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
               value={activeDay?.dateKey || ''}
               onChange={(e) => onSelectDateKey(e.target.value)}
               aria-label="Seleccionar día de emisión"
-              className="bg-[#111827] border border-slate-700/80 text-slate-200 text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-amber-500"
+              className="bg-[#101218] border border-white/[0.1] text-slate-200 text-xs rounded-lg px-3 py-2 focus:outline-none focus:border-amber-500"
             >
               {scheduleDays.slice(0, 31).map((d) => (
                 <option key={d.dateKey} value={d.dateKey}>
@@ -276,14 +287,14 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onToggleOverlay}
-            className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               playout.overlayActive
-                ? 'bg-amber-950/50 border-amber-600/70 text-amber-300'
-                : 'bg-[#111827] border-slate-700 text-slate-300 hover:text-white'
+                ? 'bg-amber-950/40 border-amber-500/50 text-amber-300'
+                : 'bg-[#101218] border-white/[0.08] text-slate-300 hover:bg-white/[0.05] hover:text-white'
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
@@ -293,20 +304,36 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           <button
             type="button"
             onClick={onToggleAutoFollow}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+            className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
               playout.autoFollow
-                ? 'bg-emerald-950/50 border-emerald-700/70 text-emerald-300'
-                : 'bg-[#111827] border-slate-700 text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#101218] border-white/[0.08] text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
             }`}
           >
             Auto-Continuar: {playout.autoFollow ? 'Activo' : 'Manual'}
           </button>
 
+          {(currentBlock?.sourceType === 'live' || playout.liveHoldActive) && onToggleLiveHold && (
+            <button
+              type="button"
+              onClick={onToggleLiveHold}
+              title="Impide que un programa fijo corte automáticamente la señal en vivo actual"
+              className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                playout.liveHoldActive
+                  ? 'bg-rose-950/60 border-rose-500/60 text-rose-200'
+                  : 'bg-[#101218] border-white/[0.08] text-slate-300 hover:bg-white/[0.05]'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              {playout.liveHoldActive ? 'En Vivo Protegido' : 'Proteger En Vivo'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => void runPreflightCheck()}
             disabled={preflightBusy}
-            className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[#111827] border border-slate-700 text-slate-300 hover:bg-slate-800 transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#101218] border border-white/[0.08] text-slate-300 hover:bg-white/[0.05] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <FileSearch className="w-3.5 h-3.5 text-sky-400" />
             {preflightBusy ? 'Verificando...' : 'Verificar Archivos'}
@@ -315,10 +342,10 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           <button
             type="button"
             onClick={onTriggerEmergency}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               playout.emergencyActive
-                ? 'bg-red-700 border-red-500 text-white'
-                : 'bg-[#111827] border-red-800/70 text-red-300 hover:bg-red-950/50'
+                ? 'bg-rose-600 border-rose-500 text-white'
+                : 'bg-[#101218] border-rose-500/35 text-rose-300 hover:bg-rose-950/40'
             }`}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
@@ -328,83 +355,169 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           <button
             type="button"
             onClick={() => setShowLogs((prev) => !prev)}
-            className="px-3.5 py-2 rounded-lg text-xs font-medium bg-[#111827] border border-slate-700 text-slate-300 hover:bg-slate-800 transition-colors flex items-center gap-2 whitespace-nowrap"
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#101218] border border-white/[0.08] text-slate-300 hover:bg-white/[0.05] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Terminal className="w-3.5 h-3.5" />
-            Comandos vMix ({commandLogs.length})
+            vMix ({commandLogs.length})
           </button>
 
           {onOpenInstantDay && (
             <button
               type="button"
               onClick={onOpenInstantDay}
-              className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 transition-colors flex items-center gap-1.5 whitespace-nowrap"
+              className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-500/40 text-emerald-300 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Zap className="w-3.5 h-3.5" />
-              En Hora Actual · Programar y Emitir
+              En Hora Actual
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Transport Deck */}
+      <div className="bg-[#101218] border border-white/[0.07] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          <span
+            className={`font-mono text-[11px] font-semibold uppercase tracking-[0.12em] ${
+              playout.emergencyActive
+                ? 'text-rose-400'
+                : playout.isRunning
+                ? interrupted
+                  ? 'text-amber-400'
+                  : 'text-rose-400'
+                : 'text-slate-400'
+            }`}
+          >
+            {playout.emergencyActive
+              ? 'EMERGENCIA'
+              : playout.isRunning
+              ? interrupted
+                ? 'TANDA AL AIRE'
+                : currentBlock?.sourceType === 'live'
+                ? 'EN VIVO'
+                : 'ON AIR'
+              : 'EN ESPERA'}
+          </span>
+          <span className="text-slate-700">·</span>
+          <span className="font-mono text-slate-300">
+            {vmixConfig.connectionMode === 'simulator'
+              ? 'Simulador local'
+              : vmixConnected
+              ? `vMix ${vmixConfig.host}:${vmixConfig.port}`
+              : 'vMix sin enlace'}
+          </span>
+          <span className="text-slate-700">·</span>
+          <span className="font-mono text-slate-400">
+            {vmixConfig.defaultTransition} {vmixConfig.transitionMs}ms
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onStartBroadcast && (
+            <button
+              type="button"
+              onClick={onStartBroadcast}
+              disabled={playout.isRunning && !playout.emergencyActive}
+              title="Enviar el video al aire en vMix"
+              className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Iniciar Emisión
             </button>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
-            {onStartBroadcast && (
-              <button
-                type="button"
-                onClick={onStartBroadcast}
-                disabled={playout.isRunning && !playout.emergencyActive}
-                title="Enviar el video al aire en vMix"
-                className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white"
-              >
+          <button
+            type="button"
+            onClick={onTogglePlayPause}
+            disabled={!playout.isRunning && !currentBlock && !playout.interruptedProgram}
+            title={
+              playout.isRunning
+                ? 'Pausar el video en vMix sin eliminarlo del aire'
+                : 'Reanudar el video en el tiempo exacto en el que va el playout'
+            }
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              playout.isRunning
+                ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                : 'bg-sky-600 hover:bg-sky-500 text-white'
+            }`}
+          >
+            {playout.isRunning ? (
+              <>
+                <Pause className="w-3.5 h-3.5" />
+                Pausar
+              </>
+            ) : (
+              <>
                 <Play className="w-3.5 h-3.5" />
-                Iniciar Emisión
-              </button>
+                Reanudar
+              </>
             )}
+          </button>
 
+          {onStopBroadcast && (
             <button
               type="button"
-              onClick={onTogglePlayPause}
+              onClick={onStopBroadcast}
               disabled={!playout.isRunning && !currentBlock && !playout.interruptedProgram}
-              title={
-                playout.isRunning
-                  ? 'Pausar el video en vMix sin eliminarlo del aire'
-                  : 'Reanudar el video en el tiempo exacto en el que va el playout'
-              }
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 ${
-                playout.isRunning
-                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
-                  : 'bg-sky-600 hover:bg-sky-500 text-white'
-              }`}
+              title="Sacar el video del aire en vMix y detener la emisión"
+              className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white"
             >
-              {playout.isRunning ? (
-                <>
-                  <Pause className="w-3.5 h-3.5" />
-                  Pausar Emisión
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5" />
-                  Reanudar
-                </>
-              )}
+              <Square className="w-3.5 h-3.5" />
+              Detener
             </button>
+          )}
+        </div>
+      </div>
 
-            {onStopBroadcast && (
+      {/* Signal QC Alert Banner */}
+      {playout.qcAlert && (
+        <div className="bg-rose-950/45 border border-rose-500/50 rounded-xl px-4 py-3 text-xs text-rose-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>
+              <strong className="font-semibold text-white">Alerta de Señal (QC):</strong>{' '}
+              {playout.qcAlert}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-rose-300 shrink-0">Revisar vMix</span>
+        </div>
+      )}
+
+      {/* Protected Live Broadcast Confirmation Prompt */}
+      {playout.pendingFixedBlock && (
+        <div className="bg-amber-950/40 border border-amber-500/50 rounded-xl px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <Shield className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong className="font-semibold text-white">En Vivo protegido:</strong> el bloque fijo{' '}
+              <strong className="text-amber-200">{playout.pendingFixedBlock.title}</strong> ({playout.pendingFixedBlock.startTime}) está listo para entrar.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onDismissPendingFixed && (
               <button
                 type="button"
-                onClick={onStopBroadcast}
-                disabled={!playout.isRunning && !currentBlock && !playout.interruptedProgram}
-                title="Sacar el video del aire en vMix y detener la emisión"
-                className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap bg-red-600 hover:bg-red-500 disabled:opacity-45 text-white"
+                onClick={onDismissPendingFixed}
+                className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-slate-200 font-medium whitespace-nowrap shrink-0"
               >
-                <Square className="w-3.5 h-3.5" />
-                Detener Emisión
+                Mantener En Vivo
+              </button>
+            )}
+            {onConfirmPendingFixed && (
+              <button
+                type="button"
+                onClick={onConfirmPendingFixed}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold whitespace-nowrap shrink-0"
+              >
+                Cortar Ahora
               </button>
             )}
           </div>
         </div>
-      </div>
+      )}
 
       {autoStartWaiting && (
-        <div className="bg-amber-950/40 border border-amber-600/60 rounded-lg px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-3">
+        <div className="bg-amber-950/35 border border-amber-500/40 rounded-xl px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-3">
           <span>
             Auto-inicio armado: esperando que vMix responda en {vmixConfig.host}:{vmixConfig.port} para entrar automáticamente con la programación de hoy.
           </span>
@@ -412,7 +525,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             <button
               type="button"
               onClick={onCancelAutoStart}
-              className="px-2.5 py-1 bg-amber-900/60 hover:bg-amber-800/70 rounded text-amber-100 font-medium whitespace-nowrap"
+              className="px-2.5 py-1 bg-amber-900/50 hover:bg-amber-800/70 rounded text-amber-100 font-medium whitespace-nowrap shrink-0"
             >
               Cancelar espera
             </button>
@@ -421,14 +534,14 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
       )}
 
       {playout.lastError && (
-        <div className="bg-red-950/40 border border-red-700/70 rounded-lg px-4 py-2.5 text-xs text-red-200 flex items-center justify-between gap-3">
+        <div className="bg-rose-950/35 border border-rose-500/40 rounded-xl px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3">
           <span>Aviso vMix: {playout.lastError}</span>
         </div>
       )}
 
       {/* Background Independent Schedule Clock Panel */}
       {virtualNow && bgClockPrefs && onUpdateBgClockPrefs && onSyncToWallClockNow && (
-        <div className="bg-[#111827] border border-slate-800 rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-[#101218] border border-white/[0.07] rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Clock className={`w-3.5 h-3.5 shrink-0 ${bgClockPrefs.enabled ? 'text-emerald-400' : 'text-slate-500'}`} />
@@ -549,44 +662,65 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
       {/* Dual Broadcast Monitors: PROGRAM (PGM) & PREVIEW / NEXT (PST) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* PGM Monitor */}
-        <div className="lg:col-span-7 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5 text-xs font-medium">
-              <span className={playout.isRunning ? 'text-red-400 font-semibold' : 'text-slate-400'}>
-                PROGRAMA (AL AIRE)
+        <div className="lg:col-span-7 bg-[#101218] border border-white/[0.07] rounded-xl p-5 flex flex-col justify-between space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-xs font-medium min-w-0">
+              <span
+                className={`flex items-center gap-1.5 font-semibold tracking-wide shrink-0 ${
+                  playout.isRunning
+                    ? interrupted
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                    : 'text-slate-400'
+                }`}
+              >
+                <span
+                  className={`inline-block w-2 h-2 rounded-full ${
+                    playout.isRunning
+                      ? interrupted
+                        ? 'bg-amber-400'
+                        : 'bg-rose-500 animate-pulse'
+                      : 'bg-slate-600'
+                  }`}
+                />
+                PGM · PROGRAMA
               </span>
-              <span className="text-slate-600">/</span>
-              <span className="font-mono text-slate-400">
-                Input:{' '}
+              <span className="text-slate-700">/</span>
+              <span className="font-mono text-slate-400 truncate">
+                Input{' '}
                 {interrupted
                   ? `Ad #${vmixConfig.adInputNumber}`
                   : currentBlock?.sourceType === 'live'
                   ? `LIVE:${currentBlock.liveInputRef || currentBlock.vmixInputName || '1'}`
-                  : currentBlock?.vmixInputName || 'N/A'}
+                  : currentBlock?.vmixInputName || 'Auto'}
               </span>
             </div>
-            <div className="font-mono text-xs text-slate-300 tabular-nums">
-              Restante -{secondsToTimecode(pgmRemaining)}
+            <div className="font-mono text-xs text-slate-300 tabular-nums shrink-0">
+              -{secondsToTimecode(pgmRemaining)}
             </div>
           </div>
 
-          {/* Simulated Broadcast Video Frame */}
-          <div className="relative aspect-video w-full bg-[#06080D] border border-slate-800/90 rounded-lg overflow-hidden flex flex-col justify-between p-5">
-            {/* Subtle Broadcast Grid Overlay */}
+          {/* MCR Video Frame with Safe-Area Reticle */}
+          <div className="mcr-reticle relative aspect-video w-full bg-[#07080B] border border-white/[0.08] rounded-lg overflow-hidden flex flex-col justify-between p-6">
             <div
-              className="absolute inset-0 opacity-20 pointer-events-none"
+              className="absolute inset-0 opacity-30 pointer-events-none"
               style={{
-                backgroundImage:
-                  'radial-gradient(circle at 50% 45%, rgba(217, 119, 6, 0.22), transparent 65%)',
+                backgroundImage: playout.isRunning
+                  ? interrupted
+                    ? 'radial-gradient(circle at 50% 42%, rgba(217, 119, 6, 0.22), transparent 62%)'
+                    : 'radial-gradient(circle at 50% 42%, rgba(225, 29, 72, 0.16), transparent 62%)'
+                  : 'radial-gradient(circle at 50% 42%, rgba(148, 163, 184, 0.08), transparent 62%)',
               }}
             />
 
-            <div className="relative z-10 flex items-center justify-between">
+            <div className="relative z-10 flex items-center justify-between gap-2">
               <span
-                className={`font-mono text-xs px-2.5 py-1 rounded ${
-                  currentBlock?.sourceType === 'live' && !interrupted && !playout.emergencyActive
-                    ? 'bg-red-600/80 text-white font-semibold'
-                    : 'text-slate-300 bg-black/60'
+                className={`font-mono text-[11px] uppercase tracking-[0.12em] font-semibold ${
+                  playout.emergencyActive || (currentBlock?.sourceType === 'live' && !interrupted)
+                    ? 'text-rose-400'
+                    : interrupted
+                    ? 'text-amber-300'
+                    : 'text-slate-300'
                 }`}
               >
                 {playout.emergencyActive
@@ -599,39 +733,39 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                   ? 'HORARIO FIJO'
                   : 'PLAYOUT CONTINUO'}
               </span>
-              <span className="font-mono text-xs text-amber-300 bg-black/60 px-2.5 py-1 rounded">
-                HD 1080p · {vmixConfig.defaultTransition} {vmixConfig.transitionMs}ms
+              <span className="font-mono text-[11px] text-slate-400">
+                1080p · {vmixConfig.defaultTransition} {vmixConfig.transitionMs}ms
               </span>
             </div>
 
             <div className="relative z-10 space-y-1.5">
-              <div className="text-xs text-slate-400 font-mono truncate">
+              <div className="text-[11px] text-slate-500 font-mono truncate">
                 {interrupted
                   ? activeAd?.filePath
                   : currentBlock?.sourceType === 'live'
                   ? `Entrada directa vMix: ${currentBlock.liveInputRef || currentBlock.vmixInputName || '1'}`
                   : currentBlock?.filePath || 'Sin ruta de archivo'}
               </div>
-              <h2 className="font-display text-2xl font-semibold text-white leading-tight text-balance">
+              <h2 className="font-display text-2xl sm:text-[26px] font-semibold text-white leading-tight text-balance">
                 {pgmTitle}
               </h2>
               <p className="text-sm text-slate-300">{pgmSubtitle}</p>
             </div>
 
-            <div className="relative z-10 flex items-end justify-between gap-4 pt-3 border-t border-white/10">
+            <div className="relative z-10 flex items-end justify-between gap-4 pt-3 border-t border-white/[0.08]">
               <div>
-                <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                <div className="text-[10px] uppercase tracking-[0.14em] text-slate-500">
                   Tiempo restante
                 </div>
-                <div className="font-mono text-3xl sm:text-4xl font-bold text-white tabular-nums leading-none mt-0.5">
+                <div className="font-mono text-3xl sm:text-4xl font-bold text-white tabular-nums leading-none mt-1">
                   -{secondsToTimecode(pgmRemaining)}
                 </div>
               </div>
               <div className="text-right space-y-0.5">
                 <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                  Transcurrido {secondsToTimecode(pgmElapsed)}
+                  {secondsToTimecode(pgmElapsed)} transcurrido
                 </div>
-                <div className="font-mono text-xs text-slate-300 tabular-nums">
+                <div className="font-mono text-xs text-slate-500 tabular-nums">
                   Total {secondsToTimecode(pgmDuration)}
                 </div>
               </div>
@@ -639,7 +773,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           </div>
 
           {/* Scrub & Progress Bar */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center gap-3">
               <input
                 type="range"
@@ -649,7 +783,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                 disabled={Boolean(interrupted) || !currentBlock}
                 onChange={(e) => onScrubPosition(Number(e.target.value))}
                 aria-label="Posición de reproducción actual"
-                className="w-full accent-amber-500 cursor-pointer disabled:opacity-50"
+                className="w-full accent-amber-500 cursor-pointer disabled:opacity-45"
               />
               <span className="font-mono text-xs text-slate-400 w-10 text-right tabular-nums">
                 {pgmPercent}%
@@ -661,7 +795,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
         {/* Right Column: Commercial Break Interrupt/Resume + Next Up Preview */}
         <div className="lg:col-span-5 flex flex-col gap-5">
           {/* Mid-Program Ad Insertion & Exact Resume Controller */}
-          <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="bg-[#101218] border border-white/[0.07] rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Megaphone className="w-4 h-4 text-amber-400" />
@@ -669,19 +803,19 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                   Publicidad en Medio de Programación
                 </h3>
               </div>
-              <span className="text-xs font-mono text-slate-400">
+              <span className="text-xs font-mono text-slate-500">
                 Retorno -{vmixConfig.autoResumePrerollSec}s
               </span>
             </div>
 
             {interrupted ? (
-              <div className="bg-[#0B0F17] border border-amber-700/60 rounded-lg p-4 space-y-3">
+              <div className="bg-[#090A0D] border border-amber-500/40 rounded-lg p-4 space-y-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-amber-300 font-medium">
                     Programa Pausado en Memoria
                   </span>
                   <span className="font-mono text-white tabular-nums">
-                    Retorno en {secondsToTimecode(interrupted.pausedAtSec)}
+                    Retorno {secondsToTimecode(interrupted.pausedAtSec)}
                   </span>
                 </div>
                 <div className="text-sm font-medium text-white truncate">
@@ -759,15 +893,22 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                 {currentBlock && currentBlock.adBreaks.length > 0 && (
                   <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                     <div className="text-[11px] text-slate-400">
-                      Cortes automáticos programados en este bloque:
+                      Cortes automáticos programados en este bloque
+                      {currentBlock.adCueEstimated && (
+                        <span className="text-amber-400/90"> (intervalo estimado)</span>
+                      )}:
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-slate-300">
                       {currentBlock.adBreaks.map((cue, idx) => {
                         const wallSec = timecodeToSeconds(currentBlock.startTime) + cue.offsetSec;
                         const podName = adPods.find((p) => p.id === cue.adPodId)?.name || 'Tanda';
+                        const isPreloaded = playout.preloadedAdBreakId === cue.id;
                         return (
                           <span key={cue.id} className="tabular-nums">
                             #{idx + 1} · {secondsToTimecode(wallSec)} (min {secondsToTimecode(cue.offsetSec)}) · {podName}
+                            {isPreloaded && (
+                              <span className="text-sky-400 ml-1">· Pre-cargada</span>
+                            )}
                           </span>
                         );
                       })}
@@ -779,10 +920,10 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           </div>
 
           {/* PREVIEW / NEXT UP */}
-          <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex-1 flex flex-col justify-between space-y-3">
+          <div className="bg-[#101218] border border-white/[0.07] rounded-xl p-5 flex-1 flex flex-col justify-between space-y-3">
             <div className="flex items-center justify-between text-xs gap-2">
               <span className="text-emerald-400 font-medium">
-                SIGUIENTE EN ESCALETA (PST)
+                PST · SIGUIENTE EN ESCALETA
                 {nextBlock && playout.preloadedBlockId === nextBlock.id && (
                   <span className="ml-2 text-[11px] font-mono text-sky-300">
                     · Pre-cargado en Preview
@@ -859,7 +1000,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
 
       {/* Optional vMix API Command Log Drawer */}
       {showLogs && (
-        <div className="bg-[#111827] border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="bg-[#101218] border border-white/[0.07] rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-slate-200">
               Registro de Comandos API vMix (HTTP Web Controller)
@@ -868,7 +1009,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
               Modo: {vmixConfig.connectionMode}
             </span>
           </div>
-          <div className="max-h-48 overflow-y-auto divide-y divide-slate-800/70 font-mono text-xs">
+          <div className="max-h-48 overflow-y-auto divide-y divide-white/[0.05] font-mono text-xs">
             {commandLogs.length === 0 ? (
               <div className="py-4 text-slate-500">
                 Aún no se han enviado comandos a vMix en esta sesión.
@@ -878,7 +1019,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                 <div key={log.id} className="py-2 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="text-slate-500 shrink-0 tabular-nums">{log.timestamp}</span>
-                    <span className={log.ok ? 'text-emerald-400 shrink-0' : 'text-red-400 shrink-0'}>
+                    <span className={log.ok ? 'text-emerald-400 shrink-0' : 'text-rose-400 shrink-0'}>
                       {log.command}
                     </span>
                     <span className="text-slate-300 truncate">{log.params}</span>
@@ -892,8 +1033,8 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
       )}
 
       {/* Daily Rundown Table */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+      <div className="bg-[#101218] border border-white/[0.07] rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between">
           <h3 className="font-display text-sm font-semibold text-white">
             Escaleta Activa del Día
           </h3>
@@ -919,7 +1060,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-800 text-[11px] font-medium text-slate-400">
+              <tr className="border-b border-white/[0.07] text-[11px] font-medium text-slate-500">
                 <th className="py-2.5 px-4">Inicio → Fin</th>
                 <th className="py-2.5 px-4">Regla</th>
                 <th className="py-2.5 px-4">Programa / Bloque</th>
@@ -929,7 +1070,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                 <th className="py-2.5 px-4 text-right">Acción</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60 text-xs">
+            <tbody className="divide-y divide-white/[0.05] text-xs">
               {!activeDay || activeDay.blocks.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-500 space-y-3">
@@ -959,11 +1100,11 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                     <tr
                       key={blk.id}
                       className={`transition-colors ${
-                        isActive ? 'bg-amber-950/25' : 'hover:bg-slate-800/35'
+                        isActive ? 'bg-rose-950/20' : 'hover:bg-white/[0.025]'
                       }`}
                     >
                       <td className="py-2.5 px-4 font-mono text-slate-200 tabular-nums whitespace-nowrap">
-                        {blk.startTime} <span className="text-slate-500">→</span> {endWithAds}
+                        {blk.startTime} <span className="text-slate-600">→</span> {endWithAds}
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">
                         {blk.isFixedTime ? (
@@ -980,7 +1121,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                       </td>
                       <td className="py-2.5 px-4">
                         <div className="font-medium text-slate-100">{blk.title}</div>
-                        <div className="text-slate-400 text-[11px]">{blk.subtitle}</div>
+                        <div className="text-slate-500 text-[11px]">{blk.subtitle}</div>
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-400 whitespace-nowrap">
                         {blk.vmixInputName || 'Auto'}
@@ -1008,10 +1149,10 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onTakeBlock(blk)}
-                          className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                             isActive
-                              ? 'bg-red-600/90 text-white'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-white/[0.06] hover:bg-white/[0.11] text-slate-200'
                           }`}
                         >
                           {isActive ? 'Al Aire' : 'Emitir'}

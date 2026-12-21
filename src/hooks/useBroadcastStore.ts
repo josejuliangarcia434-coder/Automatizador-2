@@ -42,8 +42,21 @@ import { buildCatholicSchedulePreset } from '../utils/catholicSchedulePreset';
 import { inspectAndMeasureDailyMedia } from '../utils/localMediaScanner';
 import { getItemCategoryLabel } from '../utils/mediaCategories';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
-import { addDaysToDateKey, getDateKey, listDateKeysInRange, timecodeToSeconds } from '../utils/timecode';
-import { appendActivityLog, pushTrashEntry } from '../utils/v3WorkspacePrefs';
+import {
+  addDaysToDateKey,
+  getBroadcastDateKey,
+  getDateKey,
+  listDateKeysInRange,
+  timecodeToSeconds,
+} from '../utils/timecode';
+import {
+  appendActivityLog,
+  extractSyncablePrefs,
+  loadV3Settings,
+  mergeSyncablePrefs,
+  pushTrashEntry,
+  SyncableOperationalPrefs,
+} from '../utils/v3WorkspacePrefs';
 
 const LOCAL_STORAGE_KEY = 'canalflow_vmix_local_workspace_v1';
 const VMIX_CONFIG_LOCAL_CACHE_KEY = 'canalflow_vmix_config_local_v1';
@@ -530,7 +543,33 @@ export function useBroadcastStore() {
         setAdPods(cloudPods);
         setDayTemplates(cloudTemplates);
 
-        const todayKey = getDateKey(new Date());
+        let activeStartHour = loadV3Settings().broadcastDayStartHour;
+        try {
+          const prefsSnap = await getDoc(doc(db, 'users', uid, 'workspacePrefs', 'default'));
+          if (prefsSnap.exists()) {
+            const p = prefsSnap.data() as Partial<SyncableOperationalPrefs> & {
+              trafficConfig?: Record<string, unknown>;
+            };
+            const merged = mergeSyncablePrefs({
+              mediaTrims: p.mediaTrims,
+              overlayRules: p.overlayRules,
+              broadcastDayStartHour: p.broadcastDayStartHour,
+              audioCategoryPresets: p.audioCategoryPresets,
+            });
+            activeStartHour = merged.broadcastDayStartHour;
+            if (p.trafficConfig && typeof p.trafficConfig === 'object') {
+              try {
+                localStorage.setItem('canalflow_traffic_config_v1', JSON.stringify(p.trafficConfig));
+              } catch {
+                // Ignore
+              }
+            }
+          }
+        } catch {
+          // Graceful fallback if rules/doc not initialized yet
+        }
+
+        const todayKey = getBroadcastDateKey(new Date(), activeStartHour);
         const autoPrune = loadLocalBroadcastPrefs().autoPrunePastDays;
         let activeDays = cloudDays;
         if (autoPrune) {
@@ -1491,7 +1530,8 @@ export function useBroadcastStore() {
 
   const prunePastScheduleDays = useCallback(
     async (referenceTodayKey?: string): Promise<string[]> => {
-      const todayKey = referenceTodayKey || getDateKey(new Date());
+      const todayKey =
+        referenceTodayKey || getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour);
       const pastKeys = scheduleDays
         .filter((d) => d.dateKey < todayKey)
         .map((d) => d.dateKey);
@@ -1900,7 +1940,7 @@ export function useBroadcastStore() {
       nextMediaList: MediaItem[]
     ): Promise<number> => {
       const nowDate = new Date();
-      const todayKey = getDateKey(nowDate);
+      const todayKey = getBroadcastDateKey(nowDate, loadV3Settings().broadcastDayStartHour);
       const tomorrowKey = addDaysToDateKey(todayKey, 1);
       const currentWallSec =
         nowDate.getHours() * 3600 + nowDate.getMinutes() * 60 + nowDate.getSeconds();
@@ -2136,7 +2176,7 @@ export function useBroadcastStore() {
       // Ignore
     }
     const payload = {
-      format: 'canalflow-backup-v2',
+      format: 'canalflow-backup-v3',
       exportedAt: new Date().toISOString(),
       stationName,
       mediaCategories,
@@ -2149,6 +2189,7 @@ export function useBroadcastStore() {
       vmixConfig,
       localPrefs,
       trafficConfig: trafficCfg,
+      v3OperationalPrefs: extractSyncablePrefs(),
     };
     return JSON.stringify(payload, null, 2);
   }, [
@@ -2169,6 +2210,7 @@ export function useBroadcastStore() {
         const parsed = JSON.parse(rawJson) as Partial<LocalWorkspaceSnapshot> & {
           localPrefs?: Record<string, unknown>;
           trafficConfig?: Record<string, unknown>;
+          v3OperationalPrefs?: Partial<SyncableOperationalPrefs>;
         };
         if (!parsed || !Array.isArray(parsed.mediaItems) || !parsed.vmixConfig) {
           return { ok: false, message: 'El archivo no tiene el formato de respaldo CanalFlow válido.' };
@@ -2201,6 +2243,9 @@ export function useBroadcastStore() {
           } catch {
             // Ignore
           }
+        }
+        if (parsed.v3OperationalPrefs && typeof parsed.v3OperationalPrefs === 'object') {
+          mergeSyncablePrefs(parsed.v3OperationalPrefs);
         }
 
         setStationName(nextStation);
@@ -2627,6 +2672,50 @@ export function useBroadcastStore() {
     saveGeneratedScheduleRange,
     applyCatholicPreset,
     saveVmixConfig,
+    syncOperationalPrefsToCloud: async (trafficConfigOverride?: Record<string, unknown>) => {
+      if (!isCloudActive || !user) return false;
+      try {
+        const ref = doc(db, 'users', user.uid, 'workspacePrefs', 'default');
+        const existingSnap = await getDoc(ref);
+        const op = extractSyncablePrefs();
+        let trafficMap: Record<string, unknown> = trafficConfigOverride || {};
+        if (!trafficConfigOverride) {
+          try {
+            const raw = localStorage.getItem('canalflow_traffic_config_v1');
+            if (raw) {
+              const parsed = JSON.parse(raw) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                trafficMap = parsed as Record<string, unknown>;
+              }
+            }
+          } catch {
+            trafficMap = {};
+          }
+        }
+        const payload = {
+          ownerId: user.uid,
+          broadcastDayStartHour: Math.max(0, Math.min(8, Math.round(op.broadcastDayStartHour || 0))),
+          overlayRules: { ...op.overlayRules },
+          audioCategoryPresets: { ...op.audioCategoryPresets },
+          mediaTrims: { ...op.mediaTrims },
+          trafficConfig: trafficMap,
+          updatedAt: serverTimestamp(),
+        };
+        if (existingSnap.exists()) {
+          await setDoc(
+            ref,
+            { ...payload, createdAt: existingSnap.data().createdAt || serverTimestamp() },
+            { merge: false }
+          );
+        } else {
+          await setDoc(ref, { ...payload, createdAt: serverTimestamp() }, { merge: false });
+        }
+        return true;
+      } catch (err) {
+        console.warn('No se pudieron sincronizar ajustes operativos:', err);
+        return false;
+      }
+    },
     exportWorkspaceBackup,
     importWorkspaceBackup,
     reloadCloudWorkspace,

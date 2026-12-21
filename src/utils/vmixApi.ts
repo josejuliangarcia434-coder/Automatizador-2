@@ -14,6 +14,7 @@ export interface VmixInputInfo {
   state: string;
   positionMs: number;
   durationMs: number;
+  muted?: boolean;
   textFields?: VmixTitleField[];
 }
 
@@ -90,6 +91,7 @@ export async function fetchVmixStatus(config: VmixConfig): Promise<VmixStatusRes
         state: el.getAttribute('state') || 'Paused',
         positionMs: Number(el.getAttribute('position') || 0),
         durationMs: Number(el.getAttribute('duration') || 0),
+        muted: (el.getAttribute('muted') || '').toLowerCase() === 'true',
         textFields: textFields.length > 0 ? textFields : undefined,
       };
     });

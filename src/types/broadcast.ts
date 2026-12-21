@@ -139,11 +139,13 @@ export interface ScheduleBlock {
   vmixInputName: string;
   mediaId?: string;
   seriesId?: string;
+  episodeId?: string;
   episodeIndex?: number;
   playlistId?: string;
   liveInputRef?: string;
   liveReturnMode?: 'scheduled' | 'manual';
   audioVolume?: number; // 0..100 optional per-block vMix SetVolume
+  adCueEstimated?: boolean; // True when ad breaks come from automatic interval estimate
   allowAdInterrupt: boolean;
   adBreaks: AdBreakCue[];
 }
@@ -210,10 +212,19 @@ export interface InterruptedProgramState {
   }[];
   adPlaybackMode?: 'list' | 'dynamic';
   activeAdInputKey?: string;
+  adConfirmedOnAir?: boolean;
   currentAdIndex: number;
   currentAdElapsedSec: number;
   adAnchorTimestampMs: number;
   adAnchorElapsedSec: number;
+}
+
+export interface PendingFixedBlockAlert {
+  blockId: string;
+  title: string;
+  startTime: string;
+  detectedAtMs: number;
+  reason: 'live_hold' | 'live_manual';
 }
 
 export interface PlayoutState {
@@ -229,6 +240,10 @@ export interface PlayoutState {
   lastError: string | null;
   emergencyActive?: boolean;
   preloadedBlockId?: string | null;
+  preloadedAdBreakId?: string | null;
+  liveHoldActive?: boolean;
+  pendingFixedBlock?: PendingFixedBlockAlert | null;
+  qcAlert?: string | null;
 }
 
 export interface VmixCommandLog {
@@ -265,6 +280,9 @@ export interface AsRunLogEntry {
   filePath: string;
   vmixInput: string;
   notes: string;
+  scheduledTime?: string;
+  varianceSec?: number;
+  confirmed?: boolean;
 }
 
 export type RemoteCommandAction =

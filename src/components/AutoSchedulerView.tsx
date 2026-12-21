@@ -119,6 +119,7 @@ interface GenerationSummary {
   skippedUnassignedDays: number;
   preservedExistingDays: number;
   skippedAdBreaks: number;
+  skippedAdBreakDetails?: string[];
   firstDate: string;
 }
 
@@ -2272,8 +2273,21 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                   </div>
                 )}
                 {lastSummary.skippedAdBreaks > 0 && (
-                  <div>
-                    <strong>{lastSummary.skippedAdBreaks} cortes publicitarios</strong> no pudieron insertarse (sin espacio antes de un bloque fijo, sin tanda creada o sin bloque cubriendo ese tramo horario).
+                  <div className="space-y-1">
+                    <div>
+                      <strong>{lastSummary.skippedAdBreaks} cortes publicitarios</strong> no pudieron insertarse:
+                    </div>
+                    {lastSummary.skippedAdBreakDetails && lastSummary.skippedAdBreakDetails.length > 0 ? (
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-200/90 max-h-28 overflow-y-auto">
+                        {lastSummary.skippedAdBreakDetails.map((reason, idx) => (
+                          <li key={idx}>{reason}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="text-[11px] text-amber-200/80">
+                        Sin espacio antes de un bloque fijo, sin tanda creada o sin bloque cubriendo ese tramo horario.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

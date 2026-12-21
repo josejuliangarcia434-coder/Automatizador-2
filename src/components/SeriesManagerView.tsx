@@ -5,11 +5,18 @@ import {
   FolderOpen,
   Layers,
   Plus,
+  Scissors,
   SkipForward,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  getEffectiveTrimmedDuration,
+  getEpisodeTrim,
+  getEpisodeTrimKey,
+  setMediaTrim,
+} from '../utils/v3WorkspacePrefs';
 import { Series, SeriesEpisode } from '../types/broadcast';
 import { sortSeriesEpisodes } from '../utils/seriesOrder';
 import {
@@ -34,6 +41,7 @@ interface SeriesManagerViewProps {
   onSaveSeries: (series: Series, isNew: boolean) => Promise<void>;
   onAdvanceEpisode: (seriesId: string, nextIdx: number) => Promise<void>;
   onDeleteSeries: (seriesId: string) => Promise<void>;
+  onOperationalPrefsChanged?: () => void;
 }
 
 type CatalogNamingMode = 'prefix_with_original' | 'prefix_only' | 'keep_original' | 'detect_te';
@@ -46,12 +54,17 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
   onSaveSeries,
   onAdvanceEpisode,
   onDeleteSeries,
+  onOperationalPrefsChanged,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(seriesList[0]?.id || '');
   const [confirmDeleteSeriesId, setConfirmDeleteSeriesId] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showCatalogPanel, setShowCatalogPanel] = useState(false);
   const [showRecatalogBar, setShowRecatalogBar] = useState(false);
+  const [trimTargetEp, setTrimTargetEp] = useState<SeriesEpisode | null>(null);
+  const [trimInSec, setTrimInSec] = useState(0);
+  const [trimOutSec, setTrimOutSec] = useState(0);
+  const [trimRevision, setTrimRevision] = useState(0);
 
   const [newTitle, setNewTitle] = useState('');
   const [newSynopsis, setNewSynopsis] = useState('');
@@ -942,22 +955,46 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
                   {selectedSeries.episodes.map((ep, idx) => {
                     const isNext =
                       idx === selectedSeries.nextEpisodeIndex % Math.max(1, selectedSeries.episodes.length);
+                    const epTrim = trimRevision >= 0 ? getEpisodeTrim(selectedSeries.id, ep.id) : { trimStartSec: 0, trimEndSec: 0 };
+                    const hasTrim = epTrim.trimStartSec > 0 || epTrim.trimEndSec > 0;
+                    const effDur = getEffectiveTrimmedDuration(ep.durationSec, epTrim);
                     return (
                       <tr key={ep.id} className={isNext ? 'bg-amber-950/20' : ''}>
                         <td className="py-2.5 px-3 font-mono text-slate-300 tabular-nums whitespace-nowrap">
                           T{ep.season}·E{String(ep.episodeNumber).padStart(2, '0')}
                         </td>
                         <td className="py-2.5 px-3 font-medium text-white">
-                          {ep.title}
+                          <div>{ep.title}</div>
+                          {hasTrim && (
+                            <div className="text-[10px] font-mono text-amber-400">
+                              IN +{epTrim.trimStartSec}s · OUT -{epTrim.trimEndSec}s
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 max-w-[180px] truncate">
                           {ep.filePath}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
-                          {secondsToTimecode(ep.durationSec)} ({formatDurationCompact(ep.durationSec)})
+                          {secondsToTimecode(effDur)} ({formatDurationCompact(effDur)})
                         </td>
                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrimTargetEp(ep);
+                                setTrimInSec(epTrim.trimStartSec);
+                                setTrimOutSec(epTrim.trimEndSec);
+                              }}
+                              title="Cortes IN / OUT del episodio"
+                              className={`p-1 rounded transition-colors ${
+                                hasTrim
+                                  ? 'text-amber-400 hover:text-amber-300'
+                                  : 'text-slate-500 hover:text-amber-400'
+                              }`}
+                            >
+                              <Scissors className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => void onAdvanceEpisode(selectedSeries.id, idx)}
@@ -992,6 +1029,92 @@ export const SeriesManagerView: React.FC<SeriesManagerViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Episode In/Out Trim Modal */}
+      {trimTargetEp && selectedSeries && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setTrimTargetEp(null)}
+        >
+          <div
+            className="w-full max-w-md bg-[#101218] border border-white/10 rounded-xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h3 className="font-display text-base font-semibold text-white flex items-center gap-2">
+                <Scissors className="w-4 h-4 text-amber-400" />
+                Cortes IN / OUT del episodio
+              </h3>
+              <p className="text-xs text-slate-400 truncate">
+                {selectedSeries.title} · T{trimTargetEp.season}E{trimTargetEp.episodeNumber} — {trimTargetEp.title}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400 block">Saltar inicio IN (seg)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.max(0, trimTargetEp.durationSec - 5)}
+                  value={trimInSec}
+                  onChange={(e) => setTrimInSec(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full bg-[#090A0D] border border-white/10 rounded-lg px-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400 block">Cortar final OUT (seg)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.max(0, trimTargetEp.durationSec - 5)}
+                  value={trimOutSec}
+                  onChange={(e) => setTrimOutSec(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full bg-[#090A0D] border border-white/10 rounded-lg px-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+            </div>
+            <div className="text-xs font-mono text-slate-300 bg-[#090A0D] border border-white/[0.07] rounded-lg px-3 py-2 flex items-center justify-between">
+              <span>Duración efectiva al aire</span>
+              <span className="text-emerald-400 font-semibold">
+                {secondsToTimecode(
+                  getEffectiveTrimmedDuration(trimTargetEp.durationSec, {
+                    trimStartSec: trimInSec,
+                    trimEndSec: trimOutSec,
+                  })
+                )}
+              </span>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTrimTargetEp(null)}
+                className="px-3.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-white/5"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMediaTrim(
+                    getEpisodeTrimKey(selectedSeries.id, trimTargetEp.id),
+                    trimInSec,
+                    trimOutSec
+                  );
+                  setTrimRevision((r) => r + 1);
+                  onOperationalPrefsChanged?.();
+                  setTrimTargetEp(null);
+                  setCatalogFeedback(
+                    `Cortes guardados para T${trimTargetEp.season}E${trimTargetEp.episodeNumber} (IN +${trimInSec}s · OUT -${trimOutSec}s).`
+                  );
+                }}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              >
+                Guardar cortes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

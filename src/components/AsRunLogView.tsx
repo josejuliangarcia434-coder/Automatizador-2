@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, ClipboardCheck, Download, Search, Trash2 } from 'lucide-react';
-import { AsRunEventType, AsRunLogEntry, MediaItem } from '../types/broadcast';
-import { formatDurationCompact, getDateKey } from '../utils/timecode';
+import { AsRunEventType, AsRunLogEntry, MediaItem, ScheduleDay } from '../types/broadcast';
+import { formatDurationCompact, getBroadcastDateKey, secondsToTimecode } from '../utils/timecode';
 import { getSpotRule, TrafficConfig } from '../utils/trafficConfig';
+import { loadV3Settings } from '../utils/v3WorkspacePrefs';
 
 interface AsRunLogViewProps {
   logs: AsRunLogEntry[];
   mediaItems?: MediaItem[];
+  scheduleDays?: ScheduleDay[];
   trafficConfig?: TrafficConfig;
   onClearLogs: () => void;
 }
@@ -27,13 +29,17 @@ const EVENT_LABELS: Record<AsRunEventType, string> = {
 export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
   logs,
   mediaItems = [],
+  scheduleDays = [],
   trafficConfig,
   onClearLogs,
 }) => {
-  const [dateFilter, setDateFilter] = useState<string>(getDateKey(new Date()));
+  const [dateFilter, setDateFilter] = useState<string>(() =>
+    getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour)
+  );
   const [showAllDates, setShowAllDates] = useState<boolean>(false);
   const [search, setSearch] = useState('');
   const [onlyAds, setOnlyAds] = useState(false);
+  const [viewMode, setViewMode] = useState<'log' | 'reconcile'>('log');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -104,6 +110,52 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
     [reconciliationRows]
   );
 
+  // Programmed vs. Actually Aired reconciliation for the selected broadcast day
+  const scheduleReconcile = useMemo(() => {
+    const day = scheduleDays.find((d) => d.dateKey === dateFilter);
+    if (!day) return [];
+    const dayLogs = logs.filter((l) => l.dateKey === dateFilter);
+    return day.blocks.map((blk) => {
+      const matched = dayLogs.find(
+        (l) =>
+          (l.eventType === 'PROGRAM_START' ||
+            l.eventType === 'FIXED_START' ||
+            l.eventType === 'LIVE_START') &&
+          (l.scheduledTime === blk.startTime ||
+            l.title.trim().toLowerCase() === blk.title.trim().toLowerCase())
+      );
+      let status: 'ok' | 'shifted' | 'failed' | 'missed' = 'missed';
+      if (matched) {
+        if (matched.confirmed === false) {
+          status = 'failed';
+        } else if (typeof matched.varianceSec === 'number' && Math.abs(matched.varianceSec) > 30) {
+          status = 'shifted';
+        } else {
+          status = 'ok';
+        }
+      }
+      return {
+        blockId: blk.id,
+        scheduledTime: blk.startTime,
+        title: blk.title,
+        isFixed: blk.isFixedTime,
+        plannedDurSec: blk.durationSec,
+        airedTime: matched?.timestamp || '—',
+        varianceSec: matched?.varianceSec,
+        confirmed: matched?.confirmed,
+        status,
+      };
+    });
+  }, [dateFilter, logs, scheduleDays]);
+
+  const reconcileStats = useMemo(() => {
+    const ok = scheduleReconcile.filter((r) => r.status === 'ok').length;
+    const shifted = scheduleReconcile.filter((r) => r.status === 'shifted').length;
+    const failed = scheduleReconcile.filter((r) => r.status === 'failed').length;
+    const missed = scheduleReconcile.filter((r) => r.status === 'missed').length;
+    return { ok, shifted, failed, missed };
+  }, [scheduleReconcile]);
+
   const handleExportCsv = () => {
     const header = 'Fecha,Hora,Evento,Titulo,Detalle,Categoria,DuracionSeg,InputVmix,Archivo,Notas';
     const rows = filtered.map((e) => {
@@ -144,6 +196,26 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-lg border border-white/10 bg-[#090A0D] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('log')}
+              className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors ${
+                viewMode === 'log' ? 'bg-white/10 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Registro Detallado
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('reconcile')}
+              className={`px-3 py-1.5 rounded-md font-medium whitespace-nowrap transition-colors ${
+                viewMode === 'reconcile' ? 'bg-white/10 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Programado vs. Emitido
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleExportCsv}
@@ -157,7 +229,7 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
             type="button"
             onClick={onClearLogs}
             disabled={logs.length === 0}
-            className="px-3 py-2 bg-[#111827] hover:bg-slate-800 border border-slate-700 disabled:opacity-40 text-slate-300 text-xs rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            className="px-3 py-2 bg-[#101218] hover:bg-white/5 border border-white/10 disabled:opacity-40 text-slate-300 text-xs rounded-lg flex items-center gap-1.5 whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Limpiar
@@ -258,8 +330,81 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
         </div>
       )}
 
+      {/* Programmed vs. Aired Reconciliation View */}
+      {viewMode === 'reconcile' ? (
+        <div className="bg-[#101218] border border-white/[0.07] rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-white">
+              Conciliación de Parrilla ({dateFilter})
+            </h2>
+            <div className="text-[11px] font-mono text-slate-400 flex flex-wrap items-center gap-3 tabular-nums">
+              <span className="text-emerald-400">{reconcileStats.ok} OK</span>
+              <span className="text-amber-400">{reconcileStats.shifted} con desfase</span>
+              <span className="text-rose-400">{reconcileStats.failed} fallo vMix</span>
+              <span className="text-slate-400">{reconcileStats.missed} sin emitir</span>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-white/[0.07] text-[11px] text-slate-400">
+                  <th className="py-2.5 px-4">Hora Prog.</th>
+                  <th className="py-2.5 px-3">Programa / Bloque</th>
+                  <th className="py-2.5 px-3">Hora Real</th>
+                  <th className="py-2.5 px-3 text-right">Desfase</th>
+                  <th className="py-2.5 px-4 text-right">Estado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {scheduleReconcile.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-500">
+                      No hay parrilla cargada para el día {dateFilter}.
+                    </td>
+                  </tr>
+                ) : (
+                  scheduleReconcile.map((row) => (
+                    <tr key={row.blockId} className="hover:bg-white/[0.02]">
+                      <td className="py-2.5 px-4 font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                        {row.scheduledTime}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-white">
+                        {row.title}
+                        {row.isFixed && (
+                          <span className="ml-2 text-[10px] font-mono text-amber-400">FIJO</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                        {row.airedTime}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-slate-400">
+                        {typeof row.varianceSec === 'number'
+                          ? `${row.varianceSec >= 0 ? '+' : ''}${row.varianceSec}s`
+                          : '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap font-medium">
+                        {row.status === 'ok' && <span className="text-emerald-400">Emitido OK</span>}
+                        {row.status === 'shifted' && (
+                          <span className="text-amber-400">Con desfase</span>
+                        )}
+                        {row.status === 'failed' && (
+                          <span className="text-rose-400">Fallo vMix</span>
+                        )}
+                        {row.status === 'missed' && (
+                          <span className="text-slate-500">Sin registro</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* Table */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
+      <div className="bg-[#101218] border border-white/[0.07] rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
@@ -312,17 +457,29 @@ export const AsRunLogView: React.FC<AsRunLogViewProps> = ({
                     <td className="py-2.5 px-4 font-mono text-slate-400 whitespace-nowrap">
                       {entry.vmixInput}
                     </td>
-                    <td className="py-2.5 px-4 text-slate-300">{entry.notes}</td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
-                      {entry.durationSec > 0 ? formatDurationCompact(entry.durationSec) : '—'}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                      <td className="py-2.5 px-4 text-slate-300">
+                        {entry.confirmed === false && (
+                          <span className="text-rose-400 font-semibold mr-1.5">[SIN CONFIRMAR]</span>
+                        )}
+                        {entry.notes}
+                        {typeof entry.varianceSec === 'number' && Math.abs(entry.varianceSec) > 15 && (
+                          <span className="ml-2 text-[10px] font-mono text-amber-400">
+                            ({entry.varianceSec >= 0 ? '+' : ''}{secondsToTimecode(Math.abs(entry.varianceSec))})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                        {entry.durationSec > 0 ? formatDurationCompact(entry.durationSec) : '—'}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      </>
+      )}
     </div>
   );
 };

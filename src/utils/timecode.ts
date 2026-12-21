@@ -62,6 +62,33 @@ export function addDaysToDateKey(dateKey: string, days: number): string {
   return getDateKey(dt);
 }
 
+export function clampBroadcastDayStartHour(hour: number | undefined): number {
+  const n = Number(hour);
+  if (!Number.isFinite(n)) return 5;
+  return Math.max(0, Math.min(8, Math.round(n)));
+}
+
+/**
+ * Returns the broadcast day key (YYYY-MM-DD) for a given wall-clock Date.
+ * Example: with startHour = 5, 02:30 on Dec 22 belongs to broadcast day Dec 21.
+ */
+export function getBroadcastDateKey(date: Date, startHour = 0): string {
+  const safeHour = clampBroadcastDayStartHour(startHour);
+  if (safeHour <= 0) return getDateKey(date);
+  const shifted = new Date(date.getTime() - safeHour * 3600 * 1000);
+  return getDateKey(shifted);
+}
+
+/**
+ * Converts a wall-clock second-of-day (0..86399) into seconds elapsed since
+ * the broadcast day start hour (0..86399).
+ */
+export function toBroadcastOffsetSec(wallSeconds: number, startHour = 0): number {
+  const safeHour = clampBroadcastDayStartHour(startHour);
+  const norm = ((wallSeconds % 86400) + 86400) % 86400;
+  return (norm - safeHour * 3600 + 86400) % 86400;
+}
+
 // 0 = Lunes .. 6 = Domingo
 export function getDayOfWeekMonFirst(dateKey: string): number {
   const jsDay = parseDateKey(dateKey).getDay(); // 0 = Sun .. 6 = Sat

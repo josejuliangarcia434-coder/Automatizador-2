@@ -55,6 +55,7 @@ interface MediaLibraryViewProps {
     updatedMediaCount: number;
     updatedDaysCount: number;
   }>;
+  onOperationalPrefsChanged?: () => void;
 }
 
 const CATEGORY_LABELS: Record<MediaCategory, string> = {
@@ -77,6 +78,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   onSaveAdPod,
   onReplaceDailyMedia,
   onRefreshDailyMedia,
+  onOperationalPrefsChanged,
 }) => {
   const [search, setSearch] = useState('');
   const [activeCategoryTab, setActiveCategoryTab] = useState<string>('all');
@@ -1035,6 +1037,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
               const updated = setMediaTrim(trimItem.id, s, end);
               setTrimSettings(updated);
               setTrimItem(null);
+              onOperationalPrefsChanged?.();
             }}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-sm bg-[#111827] border border-slate-700 rounded-2xl p-5 space-y-4"
@@ -1098,6 +1101,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                   const updated = setMediaTrim(trimItem.id, 0, 0);
                   setTrimSettings(updated);
                   setTrimItem(null);
+                  onOperationalPrefsChanged?.();
                 }}
                 className="px-3 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs"
               >

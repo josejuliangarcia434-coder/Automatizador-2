@@ -6,12 +6,20 @@
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --mcr-canvas: #090a0d;
+    --mcr-chrome: #0c0e13;
+    --mcr-surface: #101218;
+    --mcr-deck: #161922;
+    --mcr-hairline: rgba(255, 255, 255, 0.07);
+    --mcr-tally: #e11d48;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #0b0f17;
+    background-color: var(--mcr-canvas);
     color: #f1f5f9;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -22,27 +30,62 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  :focus-visible {
+    outline: 1.5px solid rgba(217, 119, 6, 0.75);
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom broadcast scrollbars */
+/* Broadcast safe-area reticle brackets for PGM monitor */
+.mcr-reticle {
+  position: relative;
+}
+
+.mcr-reticle::before,
+.mcr-reticle::after {
+  content: '';
+  position: absolute;
+  inset: 10px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.mcr-reticle::before {
+  background:
+    linear-gradient(to right, rgba(255, 255, 255, 0.22) 14px, transparent 14px) top left / 100% 1px no-repeat,
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.22) 14px, transparent 14px) top left / 1px 100% no-repeat,
+    linear-gradient(to left, rgba(255, 255, 255, 0.22) 14px, transparent 14px) top right / 100% 1px no-repeat,
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.22) 14px, transparent 14px) top right / 1px 100% no-repeat;
+}
+
+.mcr-reticle::after {
+  background:
+    linear-gradient(to right, rgba(255, 255, 255, 0.22) 14px, transparent 14px) bottom left / 100% 1px no-repeat,
+    linear-gradient(to top, rgba(255, 255, 255, 0.22) 14px, transparent 14px) bottom left / 1px 100% no-repeat,
+    linear-gradient(to left, rgba(255, 255, 255, 0.22) 14px, transparent 14px) bottom right / 100% 1px no-repeat,
+    linear-gradient(to top, rgba(255, 255, 255, 0.22) 14px, transparent 14px) bottom right / 1px 100% no-repeat;
+}
+
+/* Custom hairline broadcast scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0f17;
+  background: var(--mcr-canvas);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #232734;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #363c50;
 }

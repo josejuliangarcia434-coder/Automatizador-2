@@ -40,7 +40,7 @@ import {
   saveTrafficConfig,
   TrafficConfig,
 } from './utils/trafficConfig';
-import { getDateKey, timecodeToSeconds } from './utils/timecode';
+import { getBroadcastDateKey, timecodeToSeconds } from './utils/timecode';
 import {
   loadLocalBroadcastPrefs,
   saveLocalBroadcastPrefs,
@@ -48,6 +48,7 @@ import {
 import {
   appendActivityLog,
   hasAdminPin,
+  loadV3Settings,
   TrashEntry,
   verifyAdminPin,
 } from './utils/v3WorkspacePrefs';
@@ -60,7 +61,9 @@ function BroadcastWorkspace() {
   const [vmixModalOpen, setVmixModalOpen] = useState(false);
   const [instantDayOpen, setInstantDayOpen] = useState(false);
   const [instantDayTab, setInstantDayTab] = useState<'now' | 'calendar'>('now');
-  const [instantDayDateKey, setInstantDayDateKey] = useState<string>(() => getDateKey(new Date()));
+  const [instantDayDateKey, setInstantDayDateKey] = useState<string>(() =>
+    getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour)
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -160,7 +163,9 @@ function BroadcastWorkspace() {
 
   const openInstantModal = (tab: 'now' | 'calendar' = 'now', dateKey?: string) => {
     setInstantDayTab(tab);
-    setInstantDayDateKey(dateKey || getDateKey(new Date()));
+    setInstantDayDateKey(
+      dateKey || getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour)
+    );
     setInstantDayOpen(true);
   };
 
@@ -169,7 +174,7 @@ function BroadcastWorkspace() {
       if (!store.vmixConfig.autoRefreshDailyVideos || dailyRefreshInFlightRef.current) {
         return;
       }
-      const todayKey = getDateKey(wallNow);
+      const todayKey = getBroadcastDateKey(wallNow, loadV3Settings().broadcastDayStartHour);
       try {
         if (localStorage.getItem(DAILY_REFRESH_KEY) === todayKey) {
           return;
@@ -199,10 +204,18 @@ function BroadcastWorkspace() {
 
   const [trafficConfig, setTrafficConfig] = useState<TrafficConfig>(() => loadTrafficConfig());
 
-  const handleSaveTrafficConfig = useCallback((next: TrafficConfig) => {
-    setTrafficConfig(next);
-    saveTrafficConfig(next);
-  }, []);
+  const handleSaveTrafficConfig = useCallback(
+    (next: TrafficConfig) => {
+      setTrafficConfig(next);
+      saveTrafficConfig(next);
+      void store.syncOperationalPrefsToCloud(next as unknown as Record<string, unknown>);
+    },
+    [store]
+  );
+
+  const handleOperationalPrefsChanged = useCallback(() => {
+    void store.syncOperationalPrefsToCloud();
+  }, [store]);
 
   const engine = usePlayoutEngine({
     scheduleDays: store.scheduleDays,
@@ -217,7 +230,7 @@ function BroadcastWorkspace() {
     onDailyRefreshCheck: handleDailyRefreshCheck,
   });
 
-  const currentTodayKey = getDateKey(engine.now);
+  const currentTodayKey = getBroadcastDateKey(engine.now, loadV3Settings().broadcastDayStartHour);
   useEffect(() => {
     if (!autoPrunePastDays || store.loadingCloud) return;
     if (lastPrunedDateKeyRef.current === currentTodayKey) return;
@@ -258,7 +271,13 @@ function BroadcastWorkspace() {
       nextStartTime: engine.nextBlock?.startTime || '',
       adPodName: inter?.adPodName || '',
       adSpotLabel: activeAd?.title || '',
-      lastError: engine.playout.lastError || '',
+      lastError:
+        engine.playout.qcAlert ||
+        (engine.playout.pendingFixedBlock
+          ? `En Vivo protegido: "${engine.playout.pendingFixedBlock.title}" (${engine.playout.pendingFixedBlock.startTime}) espera confirmación en cabina.`
+          : '') ||
+        engine.playout.lastError ||
+        '',
       bgClockEnabled: engine.bgClockPrefs.enabled,
       virtualNowTitle: engine.virtualNow.block?.title || '',
       virtualNowElapsedSec: engine.virtualNow.elapsedSec || 0,
@@ -489,15 +508,15 @@ function BroadcastWorkspace() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col">
-      {/* Unified Clean Top Bar v3 */}
-      <header className="h-14 px-4 lg:px-6 border-b border-slate-800/80 bg-[#0E131D] flex items-center justify-between gap-4 shrink-0">
+    <div className="min-h-screen bg-[#090A0D] text-slate-100 flex flex-col">
+      {/* Unified MCR Console Top Bar */}
+      <header className="h-14 px-4 lg:px-6 border-b border-white/[0.07] bg-[#0C0E13] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Abrir menú lateral"
-            className="lg:hidden p-1.5 text-slate-300 hover:text-white rounded-md hover:bg-slate-800"
+            className="lg:hidden p-1.5 text-slate-300 hover:text-white rounded-md hover:bg-white/[0.06]"
           >
             {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
@@ -507,8 +526,14 @@ function BroadcastWorkspace() {
               e.preventDefault();
               setActiveSection('master');
             }}
-            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
+            <span
+              className={`inline-block w-2 h-2 rounded-full ${
+                engine.playout.isRunning ? 'bg-rose-500 animate-pulse' : 'bg-amber-500'
+              }`}
+              aria-hidden="true"
+            />
             CanalFlow
           </a>
         </div>
@@ -516,11 +541,11 @@ function BroadcastWorkspace() {
         <button
           type="button"
           onClick={() => setPaletteOpen(true)}
-          className="hidden sm:flex items-center gap-2.5 px-3.5 py-1.5 w-full max-w-md rounded-lg bg-[#080B12] hover:bg-slate-900 border border-slate-800 text-xs text-slate-400 hover:text-slate-200 transition-colors"
+          className="hidden sm:flex items-center gap-2.5 px-3.5 py-1.5 w-full max-w-md rounded-lg bg-[#090A0D] hover:bg-[#101218] border border-white/[0.08] text-xs text-slate-400 hover:text-slate-200 transition-colors"
         >
           <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
           <span className="truncate flex-1 text-left">Buscar sección, fecha, serie o video...</span>
-          <span className="font-mono text-[10px] text-slate-500 border border-slate-700 rounded px-1.5 py-0.5 shrink-0">
+          <span className="font-mono text-[10px] text-slate-500 border border-white/[0.1] rounded px-1.5 py-0.5 shrink-0">
             Ctrl+K
           </span>
         </button>
@@ -530,7 +555,7 @@ function BroadcastWorkspace() {
             type="button"
             onClick={() => setPaletteOpen(true)}
             aria-label="Buscar"
-            className="sm:hidden p-2 rounded-lg bg-slate-800 text-slate-200"
+            className="sm:hidden p-2 rounded-lg bg-white/[0.06] text-slate-200"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -596,9 +621,9 @@ function BroadcastWorkspace() {
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-6 lg:p-8 space-y-6">
+        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-7 space-y-5">
           {/* Cloud Sync / Operator Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[#111827] border border-slate-800/80 rounded-lg text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[#101218] border border-white/[0.07] rounded-lg text-xs">
             <div className="flex items-center gap-2.5 text-slate-300">
               <Cloud
                 className={`w-4 h-4 shrink-0 ${
@@ -681,6 +706,9 @@ function BroadcastWorkspace() {
               vmixConnected={engine.vmixStatus.connected}
               onUpdateBgClockPrefs={engine.updateBackgroundClockPrefs}
               onSyncToWallClockNow={() => void engine.syncToWallClockNow()}
+              onToggleLiveHold={engine.toggleLiveHold}
+              onConfirmPendingFixed={() => void engine.confirmPendingFixedBlock()}
+              onDismissPendingFixed={engine.dismissPendingFixedBlock}
             />
           )}
 
@@ -754,6 +782,7 @@ function BroadcastWorkspace() {
               onSaveSeries={store.saveSeries}
               onAdvanceEpisode={store.advanceSeriesEpisodeCursor}
               onDeleteSeries={store.deleteSeries}
+              onOperationalPrefsChanged={handleOperationalPrefsChanged}
             />
           )}
 
@@ -783,6 +812,7 @@ function BroadcastWorkspace() {
               onSaveAdPod={store.saveAdPod}
               onReplaceDailyMedia={store.replaceDailyMediaAndSync}
               onRefreshDailyMedia={store.refreshDailyMediaAndSync}
+              onOperationalPrefsChanged={handleOperationalPrefsChanged}
             />
           )}
 
@@ -790,6 +820,7 @@ function BroadcastWorkspace() {
             <AsRunLogView
               logs={engine.asRunLogs}
               mediaItems={store.mediaItems}
+              scheduleDays={store.scheduleDays}
               trafficConfig={trafficConfig}
               onClearLogs={engine.clearAsRunLogs}
             />
@@ -825,6 +856,7 @@ function BroadcastWorkspace() {
               onRelinkMediaPath={handleRelinkMediaPath}
               onRelinkSeriesEpisodePath={handleRelinkSeriesEpisodePath}
               onPinChanged={() => setPinConfigured(hasAdminPin())}
+              onOperationalPrefsChanged={handleOperationalPrefsChanged}
             />
           )}
 
@@ -930,7 +962,11 @@ function BroadcastWorkspace() {
         adPods={store.adPods}
         scheduleDays={store.scheduleDays}
         todayDay={
-          store.scheduleDays.find((d) => d.dateKey === getDateKey(new Date())) || null
+          store.scheduleDays.find(
+            (d) =>
+              d.dateKey ===
+              getBroadcastDateKey(new Date(), loadV3Settings().broadcastDayStartHour)
+          ) || null
         }
         initialTab={instantDayTab}
         initialDateKey={instantDayDateKey}

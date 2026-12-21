@@ -12,7 +12,14 @@ import {
   VmixCommandLog,
   VmixConfig,
 } from '../types/broadcast';
-import { generateId, getDateKey, pad2, secondsToTimecode, timecodeToSeconds } from '../utils/timecode';
+import {
+  generateId,
+  getBroadcastDateKey,
+  pad2,
+  secondsToTimecode,
+  timecodeToSeconds,
+  toBroadcastOffsetSec,
+} from '../utils/timecode';
 import {
   doesVmixInputMatchTarget,
   ensureVmixInputLoaded,
@@ -29,11 +36,38 @@ import {
 } from '../utils/vmixApi';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
 import { selectTrafficSpotsForBreak, TrafficConfig } from '../utils/trafficConfig';
-import { getMediaTrim, loadV3Settings } from '../utils/v3WorkspacePrefs';
+import {
+  getBlockTrim,
+  getCategoryVolumePreset,
+  loadV3Settings,
+} from '../utils/v3WorkspacePrefs';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
 const BG_CLOCK_STORAGE_KEY = 'canalflow_bg_schedule_v1';
+const TRIGGERED_FIXED_KEY = 'canalflow_triggered_fixed_v1';
+
+function loadPersistedFixedIds(dateKey: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(TRIGGERED_FIXED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as { dateKey?: string; ids?: string[] };
+    if (parsed && parsed.dateKey === dateKey && Array.isArray(parsed.ids)) {
+      return new Set(parsed.ids.filter((id) => typeof id === 'string'));
+    }
+  } catch {
+    // Ignore
+  }
+  return new Set();
+}
+
+function savePersistedFixedIds(dateKey: string, ids: Set<string>): void {
+  try {
+    localStorage.setItem(TRIGGERED_FIXED_KEY, JSON.stringify({ dateKey, ids: Array.from(ids) }));
+  } catch {
+    // Ignore
+  }
+}
 
 export interface BackgroundClockPrefs {
   enabled: boolean;
@@ -69,11 +103,13 @@ function loadBackgroundClockPrefs(): BackgroundClockPrefs {
 
 function computeVirtualSchedule(
   wallDate: Date,
-  scheduleDays: ScheduleDay[]
+  scheduleDays: ScheduleDay[],
+  startHour = 0
 ): VirtualScheduleState {
-  const dateKey = getDateKey(wallDate);
+  const dateKey = getBroadcastDateKey(wallDate, startHour);
   const wallSecOfDay =
     wallDate.getHours() * 3600 + wallDate.getMinutes() * 60 + wallDate.getSeconds();
+  const wallOffsetSec = toBroadcastOffsetSec(wallSecOfDay, startHour);
   const wallTimeStr = `${pad2(wallDate.getHours())}:${pad2(wallDate.getMinutes())}:${pad2(wallDate.getSeconds())}`;
 
   const day = scheduleDays.find((d) => d.dateKey === dateKey);
@@ -91,17 +127,19 @@ function computeVirtualSchedule(
   }
 
   const sorted = [...day.blocks].sort(
-    (a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime)
+    (a, b) =>
+      toBroadcastOffsetSec(timecodeToSeconds(a.startTime), startHour) -
+      toBroadcastOffsetSec(timecodeToSeconds(b.startTime), startHour)
   );
 
-  const firstStart = timecodeToSeconds(sorted[0].startTime);
-  if (wallSecOfDay < firstStart) {
+  const firstStart = toBroadcastOffsetSec(timecodeToSeconds(sorted[0].startTime), startHour);
+  if (wallOffsetSec < firstStart) {
     return {
       dateKey,
       block: null,
       nextBlock: sorted[0],
       elapsedSec: 0,
-      remainingSec: Math.max(0, firstStart - wallSecOfDay),
+      remainingSec: Math.max(0, firstStart - wallOffsetSec),
       isWaitingForFirst: true,
       dayEnded: false,
       wallTimeStr,
@@ -110,19 +148,19 @@ function computeVirtualSchedule(
 
   for (let i = 0; i < sorted.length; i++) {
     const blk = sorted[i];
-    const startSec = timecodeToSeconds(blk.startTime);
+    const startSec = toBroadcastOffsetSec(timecodeToSeconds(blk.startTime), startHour);
     const nextBlk = sorted[i + 1] || null;
     const slotEnd = nextBlk
-      ? Math.max(startSec + 1, timecodeToSeconds(nextBlk.startTime))
+      ? Math.max(startSec + 1, toBroadcastOffsetSec(timecodeToSeconds(nextBlk.startTime), startHour))
       : startSec + Math.max(1, blk.durationSec);
 
-    if (wallSecOfDay >= startSec && wallSecOfDay < slotEnd) {
-      const rawElapsed = Math.max(0, wallSecOfDay - startSec);
+    if (wallOffsetSec >= startSec && wallOffsetSec < slotEnd) {
+      const rawElapsed = Math.max(0, wallOffsetSec - startSec);
       const clampedElapsed =
         blk.sourceType === 'live'
           ? 0
           : Math.max(0, Math.min(Math.max(0, blk.durationSec - 1), rawElapsed));
-      const remainingSec = Math.max(0, slotEnd - wallSecOfDay);
+      const remainingSec = Math.max(0, slotEnd - wallOffsetSec);
       return {
         dateKey,
         block: blk,
@@ -232,7 +270,8 @@ export function usePlayoutEngine({
   onAdvanceSeriesEpisode,
   onDailyRefreshCheck,
 }: UsePlayoutEngineProps) {
-  const todayKey = getDateKey(new Date());
+  const initialStartHour = loadV3Settings().broadcastDayStartHour;
+  const todayKey = getBroadcastDateKey(new Date(), initialStartHour);
 
   const [now, setNow] = useState<Date>(() => new Date());
   const [vmixStatus, setVmixStatus] = useState<VmixStatusResponse>({
@@ -245,8 +284,9 @@ export function usePlayoutEngine({
   const [playout, setPlayout] = useState<PlayoutState>(() => loadInitialPlayout(todayKey));
   const [bgClockPrefs, setBgClockPrefs] = useState<BackgroundClockPrefs>(loadBackgroundClockPrefs);
 
-  const triggeredFixedIdsRef = useRef<Set<string>>(new Set());
+  const triggeredFixedIdsRef = useRef<Set<string>>(loadPersistedFixedIds(playout.dateKey || todayKey));
   const triggeredCueIdsRef = useRef<Set<string>>(new Set());
+  const adPreloadAttemptedCueIdRef = useRef<string | null>(null);
   const activeManagedKeyRef = useRef<string | null>(null);
   const activeAdManagedKeyRef = useRef<string | null>(null);
   const pendingCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -258,6 +298,13 @@ export function usePlayoutEngine({
   const preloadAttemptedBlockIdRef = useRef<string | null>(null);
   const preloadedBlockRef = useRef<{ blockId: string; key: string; isManaged: boolean } | null>(null);
   const eofTriggeredBlockRef = useRef<string | null>(null);
+  const lastStallRef = useRef<{ key: string; posMs: number; count: number }>({
+    key: '',
+    posMs: -1,
+    count: 0,
+  });
+  const advanceToAdSpotRef = useRef<((inter: InterruptedProgramState, nextIdx: number) => Promise<void>) | null>(null);
+  const resumeInterruptedProgramRef = useRef<(() => Promise<void>) | null>(null);
   const autoBootFiredRef = useRef(false);
   const autoBootHandledThisConnectRef = useRef(false);
   const manualPauseRef = useRef(false);
@@ -374,7 +421,7 @@ export function usePlayoutEngine({
   nextBlockRef.current = nextBlock;
 
   const virtualNow: VirtualScheduleState = useMemo(
-    () => computeVirtualSchedule(now, scheduleDays),
+    () => computeVirtualSchedule(now, scheduleDays, loadV3Settings().broadcastDayStartHour),
     [now, scheduleDays]
   );
 
@@ -406,7 +453,7 @@ export function usePlayoutEngine({
   const appendAsRun = useCallback(
     (entry: Omit<AsRunLogEntry, 'id' | 'dateKey' | 'timestamp'>) => {
       const d = new Date();
-      const dateKey = getDateKey(d);
+      const dateKey = getBroadcastDateKey(d, loadV3Settings().broadcastDayStartHour);
       const timestamp = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
       const record: AsRunLogEntry = {
         id: generateId('ar'),
@@ -492,7 +539,62 @@ export function usePlayoutEngine({
           const curPlayout = playoutRef.current;
           const curBlock = currentBlockRef.current;
           const nxtBlock = nextBlockRef.current;
+          const eofWindowMs = Math.max(1500, Math.round(intervalMs * 1.35));
 
+          // A. Real vMix state monitoring during active Ad Break (advance/resume on real EOF/Completed)
+          if (status.activeInput && curPlayout.isRunning && curPlayout.interruptedProgram) {
+            const inter = curPlayout.interruptedProgram;
+            const activeAd = inter.adQueue[inter.currentAdIndex];
+            const adTarget = inter.activeAdInputKey || String(cfg.adInputNumber || 4);
+            const activeAdInp = status.inputs.find(
+              (i) => i.key === adTarget || String(i.number) === adTarget || i.number === status.activeInput
+            );
+            if (activeAdInp && activeAd && !adAdvanceLockRef.current && !resumeLockRef.current) {
+              const adReachedEnd =
+                activeAdInp.state === 'Completed' ||
+                (activeAdInp.durationMs > 1500 &&
+                  activeAdInp.positionMs > 400 &&
+                  activeAdInp.durationMs - activeAdInp.positionMs <= eofWindowMs);
+              if (adReachedEnd) {
+                const nextIdx = inter.currentAdIndex + 1;
+                if (nextIdx < inter.adQueue.length) {
+                  adAdvanceLockRef.current = true;
+                  void advanceToAdSpotRef.current?.(inter, nextIdx);
+                } else {
+                  resumeLockRef.current = true;
+                  void resumeInterruptedProgramRef.current?.();
+                }
+                return;
+              }
+              if (activeAdInp.state === 'Running' && activeAdInp.positionMs > 0) {
+                const vmixAdSec = Math.floor(activeAdInp.positionMs / 1000);
+                setPlayout((prev) => {
+                  if (
+                    prev.interruptedProgram &&
+                    Math.abs(vmixAdSec - prev.interruptedProgram.currentAdElapsedSec) >= 2
+                  ) {
+                    return {
+                      ...prev,
+                      interruptedProgram: {
+                        ...prev.interruptedProgram,
+                        currentAdElapsedSec: vmixAdSec,
+                        adAnchorElapsedSec: vmixAdSec,
+                        adAnchorTimestampMs: Date.now(),
+                      },
+                    };
+                  }
+                  return prev;
+                });
+              }
+              // QC alert if ad input is muted
+              const adQc = activeAdInp.muted
+                ? 'AUDIO SILENCIADO: La entrada de publicidad está en MUTE en vMix.'
+                : null;
+              setPlayout((prev) => (prev.qcAlert === adQc ? prev : { ...prev, qcAlert: adQc }));
+            }
+          }
+
+          // B. Real vMix state monitoring during active Program / Live (trim-aware EOF + QC alerts)
           if (
             status.activeInput &&
             curPlayout.isRunning &&
@@ -509,23 +611,67 @@ export function usePlayoutEngine({
             });
             const isLiveBlock = curBlock.sourceType === 'live';
 
+            // QC check (Mute / Freeze / Unexpected Pause)
+            let nextQcAlert: string | null = null;
+            if (activeInp) {
+              if (activeInp.muted) {
+                nextQcAlert = 'AUDIO SILENCIADO: La señal al aire (PGM) está en MUTE en vMix.';
+              } else if (matchesCurrentBlock && !isLiveBlock) {
+                const stallKey = `${curBlock.id}:${activeInp.key || activeInp.number}`;
+                if (activeInp.state === 'Running') {
+                  if (
+                    lastStallRef.current.key === stallKey &&
+                    lastStallRef.current.posMs === activeInp.positionMs
+                  ) {
+                    lastStallRef.current.count += 1;
+                  } else {
+                    lastStallRef.current = { key: stallKey, posMs: activeInp.positionMs, count: 0 };
+                  }
+                  if (lastStallRef.current.count >= 3) {
+                    nextQcAlert = 'VIDEO CONGELADO: La reproducción en vMix no avanza.';
+                  }
+                } else if (
+                  (activeInp.state === 'Paused' || activeInp.state === 'Completed') &&
+                  !manualPauseRef.current
+                ) {
+                  nextQcAlert = `SEÑAL DETENIDA: El video en PGM quedó en estado ${activeInp.state}.`;
+                } else {
+                  lastStallRef.current = { key: stallKey, posMs: activeInp.positionMs, count: 0 };
+                }
+              }
+            }
+            setPlayout((prev) =>
+              prev.qcAlert === nextQcAlert ? prev : { ...prev, qcAlert: nextQcAlert }
+            );
+
             if (matchesCurrentBlock && activeInp && !isLiveBlock && activeInp.positionMs > 0) {
-              const eofWindowMs = Math.max(1500, Math.round(intervalMs * 1.35));
+              const blockTrim = getBlockTrim(curBlock);
+              const trimEndMs = Math.max(0, blockTrim.trimEndSec * 1000);
+              const effectiveDurationMs =
+                activeInp.durationMs > trimEndMs + 2000
+                  ? activeInp.durationMs - trimEndMs
+                  : activeInp.durationMs;
+
               if (
                 cfg.useVmixEndOfFileTrigger !== false &&
                 curPlayout.autoFollow &&
-                activeInp.durationMs > 2500 &&
+                effectiveDurationMs > 2500 &&
                 activeInp.positionMs > 1000 &&
-                activeInp.durationMs - activeInp.positionMs <= eofWindowMs &&
+                (activeInp.state === 'Completed' ||
+                  effectiveDurationMs - activeInp.positionMs <= eofWindowMs) &&
                 eofTriggeredBlockRef.current !== curBlock.id
               ) {
                 eofTriggeredBlockRef.current = curBlock.id;
                 if (nxtBlock) {
                   appendLog(
                     'EOF_SYNC',
-                    { Input: `#${activeInp.number}`, restanteMs: Math.max(0, activeInp.durationMs - activeInp.positionMs) },
+                    {
+                      Input: `#${activeInp.number}`,
+                      restanteMs: Math.max(0, effectiveDurationMs - activeInp.positionMs),
+                      trimEndSec: blockTrim.trimEndSec,
+                    },
                     true,
-                    `Fin real en vMix -> cambiando a ${nxtBlock.title}`
+                    `Fin real/OUT en vMix -> cambiando a ${nxtBlock.title}`
                   );
                   void takeBlockOnAirRef.current?.(nxtBlock, 0, 'AUTO');
                   return;
@@ -656,9 +802,13 @@ export function usePlayoutEngine({
       const isLive = block.sourceType === 'live';
       const prefs = loadLocalBroadcastPrefs();
       const v3 = loadV3Settings();
-      const trim = !isLive && block.mediaId ? getMediaTrim(block.mediaId, v3) : { trimStartSec: 0, trimEndSec: 0 };
+      const trim = isLive ? { trimStartSec: 0, trimEndSec: 0 } : getBlockTrim(block, v3);
       const effectiveStartSec =
-        isLive ? 0 : startAtSec > 0 ? startAtSec : Math.min(Math.max(0, block.durationSec - 1), trim.trimStartSec);
+        isLive
+          ? 0
+          : startAtSec > 0
+          ? Math.max(trim.trimStartSec, startAtSec)
+          : Math.min(Math.max(0, block.durationSec - 1), trim.trimStartSec);
 
       let loadRes: {
         ok: boolean;
@@ -737,19 +887,18 @@ export function usePlayoutEngine({
 
       activeManagedKeyRef.current = loadRes.isManagedInput ? inputTarget : null;
 
-      await transitionAndEnsureOnAir(vmixConfig, inputTarget, {
+      const takeRes = await transitionAndEnsureOnAir(vmixConfig, inputTarget, {
         startAtSec: effectiveStartSec,
         restartIfZero: !isLive && effectiveStartSec <= 0,
         onCommand: appendLog,
       });
 
-      // Apply target audio volume (block override or default booth level)
+      // Apply target audio volume (block override -> category preset -> booth default)
+      const catVol = getCategoryVolumePreset(block.sourceType, block.category, v3);
       const targetVol =
         typeof block.audioVolume === 'number'
           ? block.audioVolume
-          : isLive
-          ? prefs.liveAudioVolume
-          : prefs.defaultAudioVolume;
+          : Math.min(catVol, isLive ? prefs.liveAudioVolume : prefs.defaultAudioVolume);
       if (targetVol < 100 || typeof block.audioVolume === 'number') {
         void setVmixInputVolume(vmixConfig, inputTarget, targetVol);
       }
@@ -789,10 +938,22 @@ export function usePlayoutEngine({
 
       if (overrideDateKey) {
         triggeredFixedIdsRef.current.clear();
+        savePersistedFixedIds(overrideDateKey, triggeredFixedIdsRef.current);
         triggeredCueIdsRef.current.clear();
       }
+      adPreloadAttemptedCueIdRef.current = null;
+      lastStallRef.current = { key: '', posMs: -1, count: 0 };
 
-      const nowMs = Date.now();
+      const nowDate = new Date();
+      const nowMs = nowDate.getTime();
+      const wallSecNow =
+        nowDate.getHours() * 3600 + nowDate.getMinutes() * 60 + nowDate.getSeconds();
+      const startHour = v3.broadcastDayStartHour;
+      const varianceSec =
+        toBroadcastOffsetSec(wallSecNow, startHour) -
+        toBroadcastOffsetSec(timecodeToSeconds(block.startTime), startHour);
+      const confirmedOnAir = vmixConfig.connectionMode === 'simulator' || takeRes.activeConfirmed;
+
       setPlayout((prev) => ({
         ...prev,
         isRunning: true,
@@ -806,7 +967,12 @@ export function usePlayoutEngine({
         interruptedProgram: null,
         emergencyActive: false,
         preloadedBlockId: null,
-        lastError: null,
+        preloadedAdBreakId: null,
+        pendingFixedBlock: null,
+        qcAlert: null,
+        lastError: confirmedOnAir
+          ? null
+          : `Se envió "${block.title}" pero vMix no confirmó el cambio a Salida (PGM).`,
       }));
 
       appendAsRun({
@@ -817,6 +983,9 @@ export function usePlayoutEngine({
         durationSec: block.durationSec,
         filePath: isLive ? `LIVE:${block.liveInputRef || block.vmixInputName}` : block.filePath,
         vmixInput: loadRes.inputNumber ? `#${loadRes.inputNumber}` : inputTarget,
+        scheduledTime: block.startTime,
+        varianceSec,
+        confirmed: confirmedOnAir,
         notes: isLive
           ? `Señal EN VIVO al aire (${block.liveReturnMode === 'manual' ? 'retorno manual' : 'retorno programado'})`
           : reason === 'FIXED'
@@ -850,7 +1019,8 @@ export function usePlayoutEngine({
       return;
     }
 
-    const todayDateKey = getDateKey(new Date());
+    const bStartHour = loadV3Settings().broadcastDayStartHour;
+    const todayDateKey = getBroadcastDateKey(new Date(), bStartHour);
     const todaySchedule = scheduleDays.find((d) => d.dateKey === todayDateKey);
     if (!todaySchedule || todaySchedule.blocks.length === 0) {
       setAutoStartWaiting(false);
@@ -867,7 +1037,7 @@ export function usePlayoutEngine({
     autoBootHandledThisConnectRef.current = true;
     setAutoStartWaiting(false);
 
-    const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+    const fresh = computeVirtualSchedule(new Date(), scheduleDays, bStartHour);
     if (fresh.block) {
       appendLog(
         'AUTO_BOOT',
@@ -912,7 +1082,11 @@ export function usePlayoutEngine({
 
   // One-click sync: jump vMix straight to the exact current wall-clock program & elapsed second
   const syncToWallClockNow = useCallback(async () => {
-    const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+    const fresh = computeVirtualSchedule(
+      new Date(),
+      scheduleDays,
+      loadV3Settings().broadcastDayStartHour
+    );
     if (!fresh.block) {
       setPlayout((prev) => ({
         ...prev,
@@ -959,7 +1133,11 @@ export function usePlayoutEngine({
       return;
     }
 
-    const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+    const fresh = computeVirtualSchedule(
+      new Date(),
+      scheduleDays,
+      loadV3Settings().broadcastDayStartHour
+    );
     if (!fresh.block) return;
 
     const cur = playoutRef.current;
@@ -1134,6 +1312,7 @@ export function usePlayoutEngine({
 
         let adPlaybackMode: 'list' | 'dynamic' = 'list';
         let adTargetInput = String(vmixConfig.adInputNumber || 4);
+        let adConfirmed = vmixConfig.connectionMode === 'simulator';
 
         const listRes = await loadAdPodIntoVmixList(
           vmixConfig,
@@ -1146,10 +1325,11 @@ export function usePlayoutEngine({
           adPlaybackMode = 'list';
           adTargetInput = listRes.targetInput;
           await dispatchVmix('SelectIndex', { Input: adTargetInput, Value: 1 });
-          await transitionAndEnsureOnAir(vmixConfig, adTargetInput, {
+          const txAd = await transitionAndEnsureOnAir(vmixConfig, adTargetInput, {
             restartIfZero: false,
             onCommand: appendLog,
           });
+          adConfirmed = vmixConfig.connectionMode === 'simulator' || txAd.activeConfirmed;
         } else {
           // Input #adInputNumber does not exist or is not a VideoList -> load Spot 1 directly with AddInput
           const firstSpotLoad = await ensureVmixInputLoaded(
@@ -1170,6 +1350,17 @@ export function usePlayoutEngine({
               ...prev,
               lastError: `No se pudo cargar el anuncio en vMix: ${firstSpotLoad.detail}`,
             }));
+            appendAsRun({
+              eventType: 'AD_SPOT_AIRED',
+              title: adQueue[0].title,
+              subtitle: `${pod.name} (1/${adQueue.length})`,
+              category: adQueue[0].role === 'spot' ? 'ad' : 'bumper',
+              durationSec: 0,
+              filePath: adQueue[0].filePath,
+              vmixInput: String(vmixConfig.adInputNumber || 4),
+              confirmed: false,
+              notes: `FALLO al cargar en vMix: ${firstSpotLoad.detail}`,
+            });
             return;
           }
 
@@ -1177,18 +1368,20 @@ export function usePlayoutEngine({
           adTargetInput = firstSpotLoad.targetInput;
           activeAdManagedKeyRef.current = firstSpotLoad.isManagedInput ? adTargetInput : null;
 
-          await transitionAndEnsureOnAir(vmixConfig, adTargetInput, {
+          const txAd = await transitionAndEnsureOnAir(vmixConfig, adTargetInput, {
             restartIfZero: true,
             onCommand: appendLog,
           });
+          adConfirmed = vmixConfig.connectionMode === 'simulator' || txAd.activeConfirmed;
         }
 
         const prefs = loadLocalBroadcastPrefs();
-        if (prefs.adAudioVolume < 100) {
-          void setVmixInputVolume(vmixConfig, adTargetInput, prefs.adAudioVolume);
+        const v3Ads = loadV3Settings();
+        const adVol = Math.min(prefs.adAudioVolume, v3Ads.audioCategoryPresets.ad);
+        if (adVol < 100) {
+          void setVmixInputVolume(vmixConfig, adTargetInput, adVol);
         }
 
-        const v3Ads = loadV3Settings();
         if (vmixConfig.enableOverlays && v3Ads.overlayRules.hideOnAds) {
           await setVmixOverlayState(vmixConfig, false);
         }
@@ -1202,7 +1395,8 @@ export function usePlayoutEngine({
           isRunning: true,
           overlayActive:
             vmixConfig.enableOverlays && v3Ads.overlayRules.hideOnAds ? false : prev.overlayActive,
-          lastError: null,
+          preloadedAdBreakId: null,
+          lastError: adConfirmed ? null : 'vMix no confirmó la entrada de tanda publicitaria en PGM.',
           interruptedProgram: {
             blockId: currentBlock.id,
             title: currentBlock.title,
@@ -1218,6 +1412,7 @@ export function usePlayoutEngine({
             adQueue,
             adPlaybackMode,
             activeAdInputKey: adTargetInput,
+            adConfirmedOnAir: adConfirmed,
             currentAdIndex: 0,
             currentAdElapsedSec: 0,
             adAnchorTimestampMs: nowMs,
@@ -1233,6 +1428,7 @@ export function usePlayoutEngine({
           durationSec: adQueue.reduce((acc, a) => acc + a.durationSec, 0),
           filePath: '-',
           vmixInput: adTargetInput,
+          confirmed: adConfirmed,
           notes: `Posición guardada para retorno: ${secondsToTimecode(pausedAtSec)}`,
         });
 
@@ -1244,7 +1440,10 @@ export function usePlayoutEngine({
           durationSec: adQueue[0].durationSec,
           filePath: adQueue[0].filePath,
           vmixInput: adTargetInput,
-          notes: 'Emitido en corte publicitario',
+          confirmed: adConfirmed,
+          notes: adConfirmed
+            ? 'Confirmado en PGM (corte publicitario)'
+            : 'Sin confirmación PGM de vMix',
         });
       } finally {
         adTriggerLockRef.current = false;
@@ -1274,6 +1473,7 @@ export function usePlayoutEngine({
       try {
         let nextTarget = inter.activeAdInputKey || String(vmixConfig.adInputNumber || 4);
         const prevDynamicAdKey = activeAdManagedKeyRef.current;
+        let spotConfirmed = vmixConfig.connectionMode === 'simulator';
 
         if (inter.adPlaybackMode === 'dynamic') {
           const loadRes = await ensureVmixInputLoaded(
@@ -1286,10 +1486,11 @@ export function usePlayoutEngine({
           if (loadRes.ok || vmixConfig.connectionMode === 'simulator') {
             nextTarget = loadRes.targetInput;
             activeAdManagedKeyRef.current = loadRes.isManagedInput ? nextTarget : null;
-            await transitionAndEnsureOnAir(vmixConfig, nextTarget, {
+            const tx = await transitionAndEnsureOnAir(vmixConfig, nextTarget, {
               restartIfZero: true,
               onCommand: appendLog,
             });
+            spotConfirmed = vmixConfig.connectionMode === 'simulator' || tx.activeConfirmed;
             if (
               vmixConfig.autoRemovePreviousInput &&
               prevDynamicAdKey &&
@@ -1301,11 +1502,12 @@ export function usePlayoutEngine({
             }
           }
         } else {
-          await dispatchVmix('SelectIndex', {
+          const selRes = await dispatchVmix('SelectIndex', {
             Input: nextTarget,
             Value: nextIdx + 1,
           });
-          await dispatchVmix('Play', { Input: nextTarget });
+          const playRes = await dispatchVmix('Play', { Input: nextTarget });
+          spotConfirmed = vmixConfig.connectionMode === 'simulator' || (selRes.ok && playRes.ok);
         }
 
         const nowMs = Date.now();
@@ -1316,6 +1518,7 @@ export function usePlayoutEngine({
                 interruptedProgram: {
                   ...prev.interruptedProgram,
                   activeAdInputKey: nextTarget,
+                  adConfirmedOnAir: spotConfirmed,
                   currentAdIndex: nextIdx,
                   currentAdElapsedSec: 0,
                   adAnchorElapsedSec: 0,
@@ -1330,10 +1533,13 @@ export function usePlayoutEngine({
           title: nextAd.title,
           subtitle: `${inter.adPodName} (${nextIdx + 1}/${inter.adQueue.length})`,
           category: nextAd.role === 'spot' ? 'ad' : 'bumper',
-          durationSec: nextAd.durationSec,
+          durationSec: spotConfirmed ? nextAd.durationSec : 0,
           filePath: nextAd.filePath,
           vmixInput: nextTarget,
-          notes: 'Emitido en corte publicitario',
+          confirmed: spotConfirmed,
+          notes: spotConfirmed
+            ? 'Confirmado en corte publicitario'
+            : 'vMix no confirmó reproducción del spot',
         });
       } finally {
         adAdvanceLockRef.current = false;
@@ -1341,8 +1547,9 @@ export function usePlayoutEngine({
     },
     [appendAsRun, appendLog, dispatchVmix, vmixConfig]
   );
+  advanceToAdSpotRef.current = advanceToAdSpot;
 
-  // Resume interrupted program right where it left off (minus preroll overlap)
+  // Resume interrupted program right where it left off (minus preroll overlap, clamped to trimStartSec)
   const resumeInterruptedProgram = useCallback(async () => {
     const interrupted = playout.interruptedProgram;
     if (!interrupted) {
@@ -1352,8 +1559,10 @@ export function usePlayoutEngine({
 
     resumeLockRef.current = true;
     try {
+      const origBlk = activeDayRef.current?.blocks.find((b) => b.id === interrupted.blockId);
+      const origTrim = origBlk ? getBlockTrim(origBlk) : { trimStartSec: 0, trimEndSec: 0 };
       const resumeSec = Math.max(
-        0,
+        origTrim.trimStartSec,
         interrupted.pausedAtSec - (interrupted.prerollOverlapSec || 0)
       );
       let programInput =
@@ -1449,6 +1658,7 @@ export function usePlayoutEngine({
       resumeLockRef.current = false;
     }
   }, [appendAsRun, appendLog, dispatchVmix, playout.interruptedProgram, vmixConfig]);
+  resumeInterruptedProgramRef.current = resumeInterruptedProgram;
 
   const startBroadcast = useCallback(async () => {
     manualPauseRef.current = false;
@@ -1480,7 +1690,11 @@ export function usePlayoutEngine({
     }
 
     if (bgClockPrefs.enabled) {
-      const fresh = computeVirtualSchedule(new Date(), scheduleDays);
+      const fresh = computeVirtualSchedule(
+        new Date(),
+        scheduleDays,
+        loadV3Settings().broadcastDayStartHour
+      );
       if (
         fresh.block &&
         (!currentBlock || currentBlock.id !== fresh.block.id || playout.dateKey !== fresh.dateKey)
@@ -1692,6 +1906,28 @@ export function usePlayoutEngine({
     setPlayout((prev) => ({ ...prev, autoFollow: !prev.autoFollow }));
   }, []);
 
+  const toggleLiveHold = useCallback(() => {
+    setPlayout((prev) => ({
+      ...prev,
+      liveHoldActive: !prev.liveHoldActive,
+      pendingFixedBlock: !prev.liveHoldActive ? prev.pendingFixedBlock : null,
+    }));
+  }, []);
+
+  const confirmPendingFixedBlock = useCallback(async () => {
+    const pending = playoutRef.current.pendingFixedBlock;
+    if (!pending) return;
+    const targetBlk = activeDayRef.current?.blocks.find((b) => b.id === pending.blockId);
+    setPlayout((prev) => ({ ...prev, pendingFixedBlock: null, liveHoldActive: false }));
+    if (targetBlk) {
+      await takeBlockOnAir(targetBlk, 0, 'FIXED');
+    }
+  }, [takeBlockOnAir]);
+
+  const dismissPendingFixedBlock = useCallback(() => {
+    setPlayout((prev) => ({ ...prev, pendingFixedBlock: null }));
+  }, []);
+
   const scrubCurrentPosition = useCallback(
     async (sec: number) => {
       if (!currentBlock || playout.interruptedProgram || currentBlock.sourceType === 'live') return;
@@ -1721,21 +1957,25 @@ export function usePlayoutEngine({
       const prev = playoutRef.current;
       if (!prev.isRunning) return;
 
-      // 0. 24/7 Midnight Day Rollover (holds overnight slate if first block starts later, e.g. 05:45)
-      const currentWallDateKey = getDateKey(currentWall);
+      // 0. 24/7 Broadcast Day Rollover (configurable start hour, default 05:00)
+      const bStartHour = loadV3Settings().broadcastDayStartHour;
+      const currentWallDateKey = getBroadcastDateKey(currentWall, bStartHour);
       let workingDay = activeDayRef.current;
       const wallSecOfDay =
         currentWall.getHours() * 3600 +
         currentWall.getMinutes() * 60 +
         currentWall.getSeconds();
+      const wallOffsetSec = toBroadcastOffsetSec(wallSecOfDay, bStartHour);
 
       if (currentWallDateKey !== prev.dateKey) {
         const tomorrow = scheduleDays.find((d) => d.dateKey === currentWallDateKey);
         if (tomorrow) {
           workingDay = tomorrow;
           triggeredFixedIdsRef.current.clear();
+          savePersistedFixedIds(currentWallDateKey, triggeredFixedIdsRef.current);
           triggeredCueIdsRef.current.clear();
-          const fresh = computeVirtualSchedule(currentWall, scheduleDays);
+          adPreloadAttemptedCueIdRef.current = null;
+          const fresh = computeVirtualSchedule(currentWall, scheduleDays, bStartHour);
           const firstBlk = fresh.block || (fresh.isWaitingForFirst ? fresh.nextBlock : tomorrow.blocks[0]);
           const startNow = Boolean(fresh.block);
           const startOffsetSec = fresh.block ? fresh.elapsedSec : 0;
@@ -1748,6 +1988,7 @@ export function usePlayoutEngine({
             anchorElapsedSec: startOffsetSec,
             anchorTimestampMs: nowMs,
             interruptedProgram: null,
+            pendingFixedBlock: null,
             emergencyActive: !startNow && vmixConfig.autoFallbackToEmergency !== false,
           }));
 
@@ -1756,8 +1997,8 @@ export function usePlayoutEngine({
           } else if (vmixConfig.autoFallbackToEmergency !== false) {
             void triggerEmergencySlateRef.current?.(
               firstBlk && fresh.isWaitingForFirst
-                ? `Espera nocturna hasta ${firstBlk.startTime} (${firstBlk.title})`
-                : 'Cambio de día sin emisión activa'
+                ? `Espera programada hasta ${firstBlk.startTime} (${firstBlk.title})`
+                : 'Cambio de jornada sin emisión activa'
             );
           }
           return;
@@ -1766,29 +2007,60 @@ export function usePlayoutEngine({
 
       if (!workingDay) return;
 
-      // 1. Check Horarios Fijos (Hard-Start with 60-second grace window against PC stalls/restarts)
+      const curActiveBlkForGuard = prev.currentBlockId
+        ? workingDay.blocks.find((b) => b.id === prev.currentBlockId)
+        : undefined;
+
+      // 1. Check Horarios Fijos (Hard-Start with 180s grace window, persisted across reloads, protecting Live Hold!)
       const fixedMatch = workingDay.blocks.find((b) => {
         if (!b.isFixedTime) return false;
         if (triggeredFixedIdsRef.current.has(b.id) || b.id === prev.currentBlockId) {
           return false;
         }
-        const targetSec = timecodeToSeconds(b.startTime);
-        return wallSecOfDay >= targetSec && wallSecOfDay - targetSec <= 60;
+        const targetOffset = toBroadcastOffsetSec(timecodeToSeconds(b.startTime), bStartHour);
+        return wallOffsetSec >= targetOffset && wallOffsetSec - targetOffset <= 180;
       });
 
       if (fixedMatch) {
         triggeredFixedIdsRef.current.add(fixedMatch.id);
-        setPlayout((curr) => ({
-          ...curr,
-          currentBlockId: fixedMatch.id,
-          elapsedSec: 0,
-          anchorElapsedSec: 0,
-          anchorTimestampMs: nowMs,
-          interruptedProgram: null,
-          emergencyActive: false,
-        }));
-        void takeBlockOnAir(fixedMatch, 0, 'FIXED');
-        return;
+        savePersistedFixedIds(prev.dateKey, triggeredFixedIdsRef.current);
+
+        // Protect Live feeds from abrupt automatic cuts when Live Hold or manual return is active
+        const protectLive =
+          curActiveBlkForGuard?.sourceType === 'live' &&
+          (prev.liveHoldActive || curActiveBlkForGuard.liveReturnMode === 'manual');
+
+        if (protectLive) {
+          appendLog(
+            'HOLD_LIVE',
+            { Bloque: fixedMatch.title, Hora: fixedMatch.startTime },
+            true,
+            `En Vivo protegido: "${fixedMatch.title}" espera confirmación del operador.`
+          );
+          setPlayout((curr) => ({
+            ...curr,
+            pendingFixedBlock: {
+              blockId: fixedMatch.id,
+              title: fixedMatch.title,
+              startTime: fixedMatch.startTime,
+              detectedAtMs: nowMs,
+              reason: curr.liveHoldActive ? 'live_hold' : 'live_manual',
+            },
+          }));
+        } else {
+          setPlayout((curr) => ({
+            ...curr,
+            currentBlockId: fixedMatch.id,
+            elapsedSec: 0,
+            anchorElapsedSec: 0,
+            anchorTimestampMs: nowMs,
+            interruptedProgram: null,
+            pendingFixedBlock: null,
+            emergencyActive: false,
+          }));
+          void takeBlockOnAir(fixedMatch, 0, 'FIXED');
+          return;
+        }
       }
 
       // 2. If inside a Commercial Break (Ad Pod), advance using Date.now() anchor & auto-resume
@@ -1872,10 +2144,63 @@ export function usePlayoutEngine({
         return;
       }
 
+      // Preload upcoming Ad Break into vMix VideoList ~20s before cue hits
+      if (
+        activeBlk.sourceType !== 'live' &&
+        activeBlk.allowAdInterrupt &&
+        vmixStatusRef.current.connected &&
+        vmixConfig.connectionMode !== 'simulator'
+      ) {
+        const soonCue = activeBlk.adBreaks.find(
+          (cue) =>
+            !cue.triggered &&
+            !triggeredCueIdsRef.current.has(cue.id) &&
+            cue.offsetSec - nextElapsed > 2 &&
+            cue.offsetSec - nextElapsed <= 22
+        );
+        if (soonCue && adPreloadAttemptedCueIdRef.current !== soonCue.id) {
+          adPreloadAttemptedCueIdRef.current = soonCue.id;
+          const pod = adPods.find((p) => p.id === soonCue.adPodId);
+          if (pod) {
+            const mediaMap = new Map(mediaItems.map((m) => [m.id, m]));
+            const paths: string[] = [];
+            if (pod.introMediaId && mediaMap.get(pod.introMediaId)?.filePath) {
+              paths.push(mediaMap.get(pod.introMediaId)!.filePath);
+            }
+            const spotIds =
+              soonCue.resolvedSpotIds && soonCue.resolvedSpotIds.length > 0
+                ? soonCue.resolvedSpotIds
+                : pod.spotIds.slice(0, soonCue.maxSpots || pod.spotIds.length);
+            spotIds.forEach((sId) => {
+              const p = mediaMap.get(sId)?.filePath;
+              if (p) paths.push(p);
+            });
+            if (pod.outroMediaId && mediaMap.get(pod.outroMediaId)?.filePath) {
+              paths.push(mediaMap.get(pod.outroMediaId)!.filePath);
+            }
+            if (paths.length > 0) {
+              void loadAdPodIntoVmixList(vmixConfig, vmixConfig.adInputNumber || 4, paths).then(
+                (r) => {
+                  if (r.ok) {
+                    appendLog(
+                      'PRELOAD_AD',
+                      { Input: r.targetInput, Pod: pod.name },
+                      true,
+                      `Tanda precargada en VideoList (${paths.length} clips)`
+                    );
+                    setPlayout((curr) => ({ ...curr, preloadedAdBreakId: soonCue.id }));
+                  }
+                }
+              );
+            }
+          }
+        }
+      }
+
       // Preload upcoming file block into vMix Preview ONCE (never retry-loop on failure!)
       const activeTrim =
-        activeBlk.sourceType !== 'live' && activeBlk.mediaId
-          ? getMediaTrim(activeBlk.mediaId)
+        activeBlk.sourceType !== 'live'
+          ? getBlockTrim(activeBlk)
           : { trimStartSec: 0, trimEndSec: 0 };
       const effectiveBlockEndSec = Math.max(
         activeTrim.trimStartSec + 1,
@@ -2030,6 +2355,9 @@ export function usePlayoutEngine({
     setActiveDateKey,
     stopAndClearPlayoutIfDateInRange,
     toggleAutoFollow,
+    toggleLiveHold,
+    confirmPendingFixedBlock,
+    dismissPendingFixedBlock,
     scrubCurrentPosition,
   };
 }
