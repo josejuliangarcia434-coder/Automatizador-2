@@ -6,6 +6,7 @@ import {
   ListPlus,
   Plus,
   RefreshCw,
+  Scissors,
   Search,
   Tag,
   Trash2,
@@ -23,6 +24,12 @@ import {
 } from '../utils/localMediaScanner';
 import { getItemCategoryLabel, inferBaseCategoryFromLabel } from '../utils/mediaCategories';
 import { formatDurationCompact, generateId, secondsToTimecode } from '../utils/timecode';
+import {
+  getEffectiveTrimmedDuration,
+  getMediaTrim,
+  loadV3Settings,
+  setMediaTrim,
+} from '../utils/v3WorkspacePrefs';
 
 interface MediaLibraryViewProps {
   mediaItems: MediaItem[];
@@ -96,6 +103,10 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   const [durationSec, setDurationSec] = useState(1800);
   const [vmixInputName, setVmixInputName] = useState('Auto');
   const [allowAdInterrupt, setAllowAdInterrupt] = useState(true);
+  const [trimSettings, setTrimSettings] = useState(() => loadV3Settings());
+  const [trimItem, setTrimItem] = useState<MediaItem | null>(null);
+  const [trimStartDraft, setTrimStartDraft] = useState('0');
+  const [trimEndDraft, setTrimEndDraft] = useState('0');
   const [isDailyReplaceable, setIsDailyReplaceable] = useState(false);
   const [dailyWatchFolder, setDailyWatchFolder] = useState('');
 
@@ -958,9 +969,39 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                       {item.allowAdInterrupt ? 'Permitidos' : 'No'}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
-                      {secondsToTimecode(item.durationSec)} ({formatDurationCompact(item.durationSec)})
+                      {(() => {
+                        const trim = getMediaTrim(item.id, trimSettings);
+                        const hasTrim = trim.trimStartSec > 0 || trim.trimEndSec > 0;
+                        const eff = getEffectiveTrimmedDuration(item.durationSec, trim);
+                        return (
+                          <div className="inline-flex flex-col items-end">
+                            <span>
+                              {secondsToTimecode(eff)} ({formatDurationCompact(eff)})
+                            </span>
+                            {hasTrim && (
+                              <span className="text-[10px] text-amber-400">
+                                In +{trim.trimStartSec}s · Out -{trim.trimEndSec}s
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
-                    <td className="py-2.5 px-4 text-right">
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = getMediaTrim(item.id, trimSettings);
+                          setTrimStartDraft(String(cur.trimStartSec));
+                          setTrimEndDraft(String(cur.trimEndSec));
+                          setTrimItem(item);
+                        }}
+                        title="Recortar inicio/fin (In/Out)"
+                        aria-label={`Recortar ${item.title}`}
+                        className="p-1 text-slate-400 hover:text-amber-400 mr-1"
+                      >
+                        <Scissors className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => void onDeleteMedia(item.id)}
@@ -977,6 +1018,101 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           </table>
         </div>
       </div>
+
+      {trimItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setTrimItem(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const s = Math.max(0, Math.min(trimItem.durationSec - 1, Number(trimStartDraft) || 0));
+              const end = Math.max(
+                0,
+                Math.min(trimItem.durationSec - s - 1, Number(trimEndDraft) || 0)
+              );
+              const updated = setMediaTrim(trimItem.id, s, end);
+              setTrimSettings(updated);
+              setTrimItem(null);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-[#111827] border border-slate-700 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Scissors className="w-4 h-4 text-amber-400" />
+                Puntos In / Out
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrimItem(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-300">
+              <div className="font-medium text-white truncate">{trimItem.title}</div>
+              <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                Duración original: {secondsToTimecode(trimItem.durationSec)}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">Saltar inicio (seg)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.max(0, trimItem.durationSec - 1)}
+                  value={trimStartDraft}
+                  onChange={(e) => setTrimStartDraft(e.target.value)}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">Cortar final (seg)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.max(0, trimItem.durationSec - 1)}
+                  value={trimEndDraft}
+                  onChange={(e) => setTrimEndDraft(e.target.value)}
+                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+            </div>
+            <div className="text-xs text-emerald-400 font-mono">
+              Duración efectiva:{' '}
+              {secondsToTimecode(
+                getEffectiveTrimmedDuration(trimItem.durationSec, {
+                  trimStartSec: Math.max(0, Number(trimStartDraft) || 0),
+                  trimEndSec: Math.max(0, Number(trimEndDraft) || 0),
+                })
+              )}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const updated = setMediaTrim(trimItem.id, 0, 0);
+                  setTrimSettings(updated);
+                  setTrimItem(null);
+                }}
+                className="px-3 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs"
+              >
+                Restablecer
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              >
+                Guardar recorte
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

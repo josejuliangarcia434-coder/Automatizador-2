@@ -43,6 +43,7 @@ import { inspectAndMeasureDailyMedia } from '../utils/localMediaScanner';
 import { getItemCategoryLabel } from '../utils/mediaCategories';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
 import { addDaysToDateKey, getDateKey, listDateKeysInRange, timecodeToSeconds } from '../utils/timecode';
+import { appendActivityLog, pushTrashEntry } from '../utils/v3WorkspacePrefs';
 
 const LOCAL_STORAGE_KEY = 'canalflow_vmix_local_workspace_v1';
 const VMIX_CONFIG_LOCAL_CACHE_KEY = 'canalflow_vmix_config_local_v1';
@@ -764,6 +765,13 @@ export function useBroadcastStore() {
       const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
       if (uniqueIds.length === 0) return 0;
       const deadSet = new Set(uniqueIds);
+      const removed = mediaItems.filter((m) => deadSet.has(m.id));
+      removed.slice(0, 25).forEach((m) => {
+        pushTrashEntry('media', m.id, m.title, m);
+      });
+      if (removed.length > 0) {
+        appendActivityLog('Eliminar videos', `${removed.length} archivo(s) movidos a papelera`);
+      }
       setMediaItems((prev) => prev.filter((m) => !deadSet.has(m.id)));
       if (isCloudActive && user) {
         const chunkSize = 400;
@@ -783,7 +791,7 @@ export function useBroadcastStore() {
       await cascadeRemoveMediaIds(uniqueIds);
       return uniqueIds.length;
     },
-    [cascadeRemoveMediaIds, isCloudActive, user]
+    [cascadeRemoveMediaIds, isCloudActive, mediaItems, user]
   );
 
   const deleteMediaCategory = useCallback(
@@ -905,6 +913,11 @@ export function useBroadcastStore() {
 
   const deleteMediaItem = useCallback(
     async (itemId: string) => {
+      const target = mediaItems.find((m) => m.id === itemId);
+      if (target) {
+        pushTrashEntry('media', target.id, target.title, target);
+        appendActivityLog('Eliminar media', target.title);
+      }
       setMediaItems((prev) => prev.filter((m) => m.id !== itemId));
       if (isCloudActive && user) {
         try {
@@ -915,7 +928,7 @@ export function useBroadcastStore() {
       }
       await cascadeRemoveMediaIds([itemId]);
     },
-    [cascadeRemoveMediaIds, isCloudActive, user]
+    [cascadeRemoveMediaIds, isCloudActive, mediaItems, user]
   );
 
   // Series CRUD & Episode Pointer Advance
@@ -993,6 +1006,11 @@ export function useBroadcastStore() {
 
   const deleteSeries = useCallback(
     async (seriesId: string) => {
+      const target = seriesList.find((s) => s.id === seriesId);
+      if (target) {
+        pushTrashEntry('series', target.id, target.title, target);
+        appendActivityLog('Eliminar serie', target.title);
+      }
       setSeriesList((prev) => prev.filter((s) => s.id !== seriesId));
       const changedTemplates: DayTemplate[] = [];
       setDayTemplates((prev) =>
@@ -1024,7 +1042,7 @@ export function useBroadcastStore() {
         }
       }
     },
-    [isCloudActive, user]
+    [isCloudActive, seriesList, user]
   );
 
   // Playlists CRUD
@@ -1087,6 +1105,10 @@ export function useBroadcastStore() {
   const deletePlaylist = useCallback(
     async (playlistId: string, options?: { deleteExclusiveMedia?: boolean }) => {
       const target = playlists.find((p) => p.id === playlistId);
+      if (target) {
+        pushTrashEntry('playlist', target.id, target.name, target);
+        appendActivityLog('Eliminar playlist', target.name);
+      }
       const otherPlaylists = playlists.filter((p) => p.id !== playlistId);
       setPlaylists(otherPlaylists);
 
@@ -1212,6 +1234,11 @@ export function useBroadcastStore() {
 
   const deleteAdPod = useCallback(
     async (podId: string) => {
+      const target = adPods.find((a) => a.id === podId);
+      if (target) {
+        pushTrashEntry('adPod', target.id, target.name, target);
+        appendActivityLog('Eliminar tanda', target.name);
+      }
       setAdPods((prev) => prev.filter((a) => a.id !== podId));
 
       const changedTemplates: DayTemplate[] = [];
@@ -1340,6 +1367,11 @@ export function useBroadcastStore() {
 
   const deleteDayTemplate = useCallback(
     async (templateId: string) => {
+      const target = dayTemplates.find((t) => t.id === templateId);
+      if (target) {
+        pushTrashEntry('dayTemplate', target.id, target.name, target);
+        appendActivityLog('Eliminar plantilla', target.name);
+      }
       setDayTemplates((prev) => prev.filter((t) => t.id !== templateId));
       if (isCloudActive && user) {
         try {
@@ -1353,7 +1385,7 @@ export function useBroadcastStore() {
         }
       }
     },
-    [isCloudActive, user]
+    [dayTemplates, isCloudActive, user]
   );
 
   // Schedule Day single save + batch multi-week/month save
@@ -1420,6 +1452,16 @@ export function useBroadcastStore() {
       if (targetKeys.length === 0) return [];
       const keySet = new Set(targetKeys);
 
+      const removedDays = scheduleDays.filter((d) => keySet.has(d.dateKey));
+      removedDays.slice(0, 14).forEach((d) => {
+        if (d.blocks.length > 0) {
+          pushTrashEntry('scheduleDay', d.dateKey, `Parrilla ${d.dateKey} (${d.blocks.length} blq)`, d);
+        }
+      });
+      if (removedDays.length > 0) {
+        appendActivityLog('Eliminar parrillas', `${removedDays.length} día(s) (${startDateKey} → ${endDateKey})`);
+      }
+
       setScheduleDays((prev) => prev.filter((d) => !keySet.has(d.dateKey)));
 
       if (isCloudActive && user) {
@@ -1444,7 +1486,7 @@ export function useBroadcastStore() {
 
       return targetKeys;
     },
-    [isCloudActive, user]
+    [isCloudActive, scheduleDays, user]
   );
 
   const prunePastScheduleDays = useCallback(

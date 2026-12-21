@@ -333,6 +333,7 @@ export type AppSection =
   | 'media'
   | 'asrun'
   | 'cleanup'
+  | 'system'
   | 'remote';
 
 

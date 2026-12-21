@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Cloud, LogIn, LogOut, Menu, X } from 'lucide-react';
+import { Cloud, KeyRound, LogIn, LogOut, Menu, Search, X } from 'lucide-react';
 import { AdsManagerView } from './components/AdsManagerView';
 import { AsRunLogView } from './components/AsRunLogView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
 import { CleanupAuditView } from './components/CleanupAuditView';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstantDayModal } from './components/InstantDayModal';
 import { MasterControlView } from './components/MasterControlView';
@@ -14,6 +15,7 @@ import { RemoteSetupView } from './components/RemoteSetupView';
 import { ScheduleGridView } from './components/ScheduleGridView';
 import { SeriesManagerView } from './components/SeriesManagerView';
 import { Sidebar } from './components/Sidebar';
+import { SystemHubView } from './components/SystemHubView';
 import { VmixConnectionModal } from './components/VmixConnectionModal';
 import { useBroadcastStore } from './hooks/useBroadcastStore';
 import { usePlayoutEngine } from './hooks/usePlayoutEngine';
@@ -23,10 +25,15 @@ import {
   useRemoteControlHost,
 } from './hooks/useRemoteControl';
 import {
+  AdPod,
   AppSection,
+  DayTemplate,
+  MediaItem,
+  Playlist,
   RemoteCommand,
   ScheduleBlock,
   ScheduleDay,
+  Series,
 } from './types/broadcast';
 import {
   loadTrafficConfig,
@@ -38,6 +45,12 @@ import {
   loadLocalBroadcastPrefs,
   saveLocalBroadcastPrefs,
 } from './utils/operatorPrefs';
+import {
+  appendActivityLog,
+  hasAdminPin,
+  TrashEntry,
+  verifyAdminPin,
+} from './utils/v3WorkspacePrefs';
 
 const DAILY_REFRESH_KEY = 'canalflow_last_daily_refresh_date_v1';
 
@@ -49,9 +62,15 @@ function BroadcastWorkspace() {
   const [instantDayTab, setInstantDayTab] = useState<'now' | 'calendar'>('now');
   const [instantDayDateKey, setInstantDayDateKey] = useState<string>(() => getDateKey(new Date()));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [operatorLocked, setOperatorLocked] = useState<boolean>(
     () => loadLocalBroadcastPrefs().operatorModeLocked
   );
+  const [pinConfigured, setPinConfigured] = useState<boolean>(() => hasAdminPin());
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
   const [autoPrunePastDays, setAutoPrunePastDays] = useState<boolean>(
     () => loadLocalBroadcastPrefs().autoPrunePastDays
   );
@@ -60,14 +79,26 @@ function BroadcastWorkspace() {
   const dailyRefreshInFlightRef = useRef(false);
   const lastPrunedDateKeyRef = useRef<string>('');
 
+  // Global Ctrl+K / Cmd+K shortcut for quick command palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleToggleRemoteHost = useCallback((next: boolean) => {
     setRemoteHostEnabled(next);
     saveRemoteHostEnabled(next);
   }, []);
 
-  const handleToggleOperatorLock = useCallback(() => {
-    setOperatorLocked((prev) => {
-      const next = !prev;
+  const applyOperatorLock = useCallback(
+    (next: boolean) => {
+      setOperatorLocked(next);
       const cur = loadLocalBroadcastPrefs();
       saveLocalBroadcastPrefs({ ...cur, operatorModeLocked: next });
       if (
@@ -79,9 +110,33 @@ function BroadcastWorkspace() {
       ) {
         setActiveSection('master');
       }
-      return next;
-    });
-  }, [activeSection]);
+    },
+    [activeSection]
+  );
+
+  const handleToggleOperatorLock = useCallback(() => {
+    if (operatorLocked && hasAdminPin()) {
+      setPinInput('');
+      setPinError(null);
+      setPinModalOpen(true);
+      return;
+    }
+    applyOperatorLock(!operatorLocked);
+  }, [applyOperatorLock, operatorLocked]);
+
+  const handleConfirmUnlockPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await verifyAdminPin(pinInput);
+    if (!ok) {
+      setPinError('PIN incorrecto.');
+      return;
+    }
+    setPinModalOpen(false);
+    setPinInput('');
+    setPinError(null);
+    applyOperatorLock(false);
+    appendActivityLog('Desbloquear cabina', 'Acceso administrador autorizado por PIN', 'PC');
+  };
 
   const handleToggleAutoPrunePastDays = useCallback((next: boolean) => {
     setAutoPrunePastDays(next);
@@ -222,6 +277,11 @@ function BroadcastWorkspace() {
 
   const handleExecuteRemoteCommand = useCallback(
     async (cmd: RemoteCommand): Promise<{ ok: boolean; message: string }> => {
+      appendActivityLog(
+        `Orden remota: ${cmd.action}`,
+        cmd.label || cmd.targetId || 'Control desde celular',
+        'Móvil'
+      );
       switch (cmd.action) {
         case 'PLAY_PAUSE': {
           const wasRunning = engine.playout.isRunning;
@@ -342,10 +402,96 @@ function BroadcastWorkspace() {
     return removedKeys;
   };
 
+  const handleRestoreTrashEntry = async (entry: TrashEntry) => {
+    switch (entry.kind) {
+      case 'media': {
+        const item = entry.payload as MediaItem;
+        const exists = store.mediaItems.some((m) => m.id === item.id);
+        await store.saveMediaItem(item, !exists);
+        break;
+      }
+      case 'playlist': {
+        const pl = entry.payload as Playlist;
+        const exists = store.playlists.some((p) => p.id === pl.id);
+        await store.savePlaylist(pl, !exists);
+        break;
+      }
+      case 'adPod': {
+        const pod = entry.payload as AdPod;
+        const exists = store.adPods.some((p) => p.id === pod.id);
+        await store.saveAdPod(pod, !exists);
+        break;
+      }
+      case 'series': {
+        const ser = entry.payload as Series;
+        const exists = store.seriesList.some((s) => s.id === ser.id);
+        await store.saveSeries(ser, !exists);
+        break;
+      }
+      case 'dayTemplate': {
+        const tpl = entry.payload as DayTemplate;
+        const exists = store.dayTemplates.some((t) => t.id === tpl.id);
+        await store.saveDayTemplate(tpl, !exists);
+        break;
+      }
+      case 'scheduleDay': {
+        const day = entry.payload as ScheduleDay;
+        await store.saveScheduleDay(day);
+        break;
+      }
+    }
+    appendActivityLog('Restaurar de papelera', entry.title, 'PC');
+  };
+
+  const handleRelinkMediaPath = async (
+    mediaId: string,
+    newPath: string,
+    newDurationSec?: number
+  ) => {
+    const item = store.mediaItems.find((m) => m.id === mediaId);
+    if (!item) return;
+    await store.saveMediaItem(
+      {
+        ...item,
+        filePath: newPath,
+        durationSec:
+          typeof newDurationSec === 'number' && newDurationSec > 0
+            ? Math.round(newDurationSec)
+            : item.durationSec,
+      },
+      false
+    );
+    appendActivityLog('Reubicar archivo', item.title, 'PC');
+  };
+
+  const handleRelinkSeriesEpisodePath = async (
+    seriesId: string,
+    episodeId: string,
+    newPath: string,
+    newDurationSec?: number
+  ) => {
+    const ser = store.seriesList.find((s) => s.id === seriesId);
+    if (!ser) return;
+    const nextEps = ser.episodes.map((ep) =>
+      ep.id === episodeId
+        ? {
+            ...ep,
+            filePath: newPath,
+            durationSec:
+              typeof newDurationSec === 'number' && newDurationSec > 0
+                ? Math.round(newDurationSec)
+                : ep.durationSec,
+          }
+        : ep
+    );
+    await store.saveSeries({ ...ser, episodes: nextEps }, false);
+    appendActivityLog('Reubicar capítulo', ser.title, 'PC');
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="h-14 px-6 border-b border-slate-800/80 bg-[#0E131D] flex items-center justify-between gap-8 shrink-0">
+      {/* Unified Clean Top Bar v3 */}
+      <header className="h-14 px-4 lg:px-6 border-b border-slate-800/80 bg-[#0E131D] flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
@@ -367,71 +513,32 @@ function BroadcastWorkspace() {
           </a>
         </div>
 
-        <nav
-          className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-300"
-          aria-label="Navegación rápida"
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          className="hidden sm:flex items-center gap-2.5 px-3.5 py-1.5 w-full max-w-md rounded-lg bg-[#080B12] hover:bg-slate-900 border border-slate-800 text-xs text-slate-400 hover:text-slate-200 transition-colors"
         >
-          <button
-            type="button"
-            onClick={() => setActiveSection('master')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'master' ? 'text-amber-400' : ''
-            }`}
-          >
-            Emisión en Vivo
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('schedule')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'schedule' ? 'text-amber-400' : ''
-            }`}
-          >
-            Horarios Fijos
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('generator')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'generator' ? 'text-amber-400' : ''
-            }`}
-          >
-            Generador Mensual
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('ads')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'ads' ? 'text-amber-400' : ''
-            }`}
-          >
-            Publicidad
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('series')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'series' ? 'text-amber-400' : ''
-            }`}
-          >
-            Series
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection('remote')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'remote' ? 'text-amber-400' : ''
-            }`}
-          >
-            Control Móvil
-          </button>
-        </nav>
+          <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <span className="truncate flex-1 text-left">Buscar sección, fecha, serie o video...</span>
+          <span className="font-mono text-[10px] text-slate-500 border border-slate-700 rounded px-1.5 py-0.5 shrink-0">
+            Ctrl+K
+          </span>
+        </button>
 
-        <div className="shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Buscar"
+            className="sm:hidden p-2 rounded-lg bg-slate-800 text-slate-200"
+          >
+            <Search className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => setVmixModalOpen(true)}
-            className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            disabled={operatorLocked}
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             Configurar vMix
           </button>
@@ -455,6 +562,9 @@ function BroadcastWorkspace() {
             onOpenVmixModal={() => setVmixModalOpen(true)}
             operatorLocked={operatorLocked}
             onToggleOperatorLock={handleToggleOperatorLock}
+            collapsed={sidebarCollapsed}
+            onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+            hasPin={pinConfigured}
           />
         </div>
 
@@ -480,6 +590,7 @@ function BroadcastWorkspace() {
               }}
               operatorLocked={operatorLocked}
               onToggleOperatorLock={handleToggleOperatorLock}
+              hasPin={pinConfigured}
             />
           </div>
         )}
@@ -706,6 +817,17 @@ function BroadcastWorkspace() {
             />
           )}
 
+          {activeSection === 'system' && (
+            <SystemHubView
+              mediaItems={store.mediaItems}
+              seriesList={store.seriesList}
+              onRestoreTrashEntry={handleRestoreTrashEntry}
+              onRelinkMediaPath={handleRelinkMediaPath}
+              onRelinkSeriesEpisodePath={handleRelinkSeriesEpisodePath}
+              onPinChanged={() => setPinConfigured(hasAdminPin())}
+            />
+          )}
+
           {activeSection === 'remote' && (
             <RemoteSetupView
               isCloudActive={store.isCloudActive}
@@ -723,6 +845,67 @@ function BroadcastWorkspace() {
           )}
         </main>
       </div>
+
+      <CommandPaletteModal
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onSelectSection={setActiveSection}
+        onOpenScheduleDate={handleOpenScheduleDay}
+        onOpenVmixModal={() => setVmixModalOpen(true)}
+        onOpenInstantDay={() => openInstantModal('now')}
+        operatorLocked={operatorLocked}
+        scheduleDays={store.scheduleDays}
+        seriesList={store.seriesList}
+        playlists={store.playlists}
+        mediaItems={store.mediaItems}
+      />
+
+      {pinModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPinModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void handleConfirmUnlockPin(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs bg-[#111827] border border-slate-700 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2 text-white font-semibold text-sm">
+              <KeyRound className="w-4 h-4 text-amber-400" />
+              Desbloquear Modo Administrador
+            </div>
+            <p className="text-xs text-slate-400">
+              Ingresa el PIN de cabina para habilitar la edición completa.
+            </p>
+            <input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              maxLength={6}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+              placeholder="••••"
+              className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2.5 text-center font-mono text-lg tracking-[0.4em] text-white focus:outline-none focus:border-amber-500"
+            />
+            {pinError && <div className="text-xs text-red-400 text-center">{pinError}</div>}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(false)}
+                className="flex-1 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-medium"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              >
+                Desbloquear
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <VmixConnectionModal
         open={vmixModalOpen}

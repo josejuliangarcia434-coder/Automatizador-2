@@ -7,6 +7,8 @@ import {
 } from 'firebase/auth';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   CalendarClock,
   CheckCircle2,
   FastForward,
@@ -29,7 +31,8 @@ import {
 import { auth, googleProvider } from '../firebase';
 import { useRemoteControlClient } from '../hooks/useRemoteControl';
 import { MobileStudioModule, MobileStudioView } from './MobileStudioView';
-import { secondsToTimecode, pad2 } from '../utils/timecode';
+import { secondsToTimecode, pad2, timecodeToSeconds } from '../utils/timecode';
+import { loadV3Settings, saveV3Settings } from '../utils/v3WorkspacePrefs';
 
 export const MobileRemoteView: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
@@ -42,6 +45,10 @@ export const MobileRemoteView: React.FC = () => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmEmergency, setConfirmEmergency] = useState(false);
   const [seenAckId, setSeenAckId] = useState('');
+  const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState<boolean>(
+    () => loadV3Settings().mobileBrowserNotifications
+  );
+  const [notifiedKeys, setNotifiedKeys] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -102,6 +109,77 @@ export const MobileRemoteView: React.FC = () => {
 
   const hostStale =
     !status || !status.updatedAtMs || nowMs - status.updatedAtMs > 150_000 || !status.hostActive;
+
+  const liveAlerts = useMemo(() => {
+    const out: { key: string; level: 'critical' | 'warn'; text: string }[] = [];
+    if (!remote.loading && status) {
+      if (status.emergencyActive) {
+        out.push({
+          key: 'emergency',
+          level: 'critical',
+          text: 'Cortinilla de Emergencia activa en vMix.',
+        });
+      }
+      if (!hostStale && !status.vmixConnected) {
+        out.push({
+          key: 'vmix_down',
+          level: 'critical',
+          text: 'vMix perdió conexión en la PC de cabina.',
+        });
+      }
+      if (status.lastError) {
+        out.push({
+          key: `err_${status.lastError.slice(0, 24)}`,
+          level: 'warn',
+          text: `Aviso vMix: ${status.lastError}`,
+        });
+      }
+    }
+    const nowDate = new Date(nowMs);
+    const nowSec = nowDate.getHours() * 3600 + nowDate.getMinutes() * 60 + nowDate.getSeconds();
+    const upcomingLive = (remote.todayDay?.blocks || []).find((b) => {
+      if (b.sourceType !== 'live') return false;
+      const diff = timecodeToSeconds(b.startTime) - nowSec;
+      return diff > 0 && diff <= 600;
+    });
+    if (upcomingLive) {
+      const mins = Math.max(1, Math.ceil((timecodeToSeconds(upcomingLive.startTime) - nowSec) / 60));
+      out.push({
+        key: `live_${upcomingLive.id}`,
+        level: 'warn',
+        text: `En Vivo en ${mins} min: ${upcomingLive.title} (${upcomingLive.startTime.slice(0, 5)}).`,
+      });
+    }
+    return out;
+  }, [hostStale, nowMs, remote.loading, remote.todayDay?.blocks, status]);
+
+  useEffect(() => {
+    if (!browserAlertsEnabled || typeof Notification === 'undefined') return;
+    if (Notification.permission !== 'granted') return;
+    liveAlerts.forEach((alert) => {
+      if (notifiedKeys[alert.key]) return;
+      try {
+        new Notification('CanalFlow Móvil', { body: alert.text });
+        setNotifiedKeys((prev) => ({ ...prev, [alert.key]: true }));
+      } catch {
+        // Ignore browser restriction
+      }
+    });
+  }, [browserAlertsEnabled, liveAlerts, notifiedKeys]);
+
+  const handleToggleBrowserAlerts = async () => {
+    const next = !browserAlertsEnabled;
+    if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore
+      }
+    }
+    setBrowserAlertsEnabled(next);
+    const cur = loadV3Settings();
+    saveV3Settings({ ...cur, mobileBrowserNotifications: next });
+  };
 
   const expectedPairPrefix = useMemo(() => {
     if (typeof window === 'undefined') return '';
@@ -279,6 +357,19 @@ export const MobileRemoteView: React.FC = () => {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() => void handleToggleBrowserAlerts()}
+            aria-label={browserAlertsEnabled ? 'Desactivar alertas' : 'Activar alertas'}
+            title={browserAlertsEnabled ? 'Alertas activas' : 'Activar alertas en este móvil'}
+            className={`p-2.5 rounded-lg ${
+              browserAlertsEnabled
+                ? 'bg-amber-600/20 text-amber-300 border border-amber-500/40'
+                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            {browserAlertsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
             onClick={() => void remote.sendCommand('REQUEST_REFRESH', 'Actualizar estado')}
             disabled={remote.sending}
             aria-label="Actualizar estado de cabina"
@@ -307,6 +398,24 @@ export const MobileRemoteView: React.FC = () => {
                 ? 'La escucha remota está pausada en la PC de cabina. Actívala en la sección Control Móvil.'
                 : 'Sin señal reciente de la PC de cabina. Verifica que CanalFlow esté abierto con esta misma cuenta Google.'}
             </span>
+          </div>
+        )}
+
+        {liveAlerts.length > 0 && (
+          <div className="space-y-1.5">
+            {liveAlerts.map((al) => (
+              <div
+                key={al.key}
+                className={`rounded-xl px-3.5 py-2.5 text-xs flex items-start gap-2.5 border ${
+                  al.level === 'critical'
+                    ? 'bg-red-950/45 border-red-700/70 text-red-200'
+                    : 'bg-amber-950/35 border-amber-700/60 text-amber-200'
+                }`}
+              >
+                <Bell className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{al.text}</span>
+              </div>
+            ))}
           </div>
         )}
 

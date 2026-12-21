@@ -10,8 +10,11 @@ import {
   ListMusic,
   Lock,
   Megaphone,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Radio,
+  ShieldCheck,
   Smartphone,
   Tv,
   Unlock,
@@ -33,19 +36,51 @@ interface SidebarProps {
   onOpenVmixModal: () => void;
   operatorLocked?: boolean;
   onToggleOperatorLock?: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  hasPin?: boolean;
 }
 
-const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'master', label: 'Control Maestro', icon: Radio },
-  { id: 'schedule', label: 'Parrilla y Horarios', icon: CalendarClock },
-  { id: 'generator', label: 'Generador Semanal/Mes', icon: CalendarRange },
-  { id: 'ads', label: 'Publicidad y Retorno', icon: Megaphone },
-  { id: 'series', label: 'Series por Capítulos', icon: Clapperboard },
-  { id: 'playlists', label: 'Playlists por Horario', icon: ListMusic },
-  { id: 'media', label: 'Catálogo Media', icon: Film },
-  { id: 'asrun', label: 'Registro As-Run', icon: ClipboardCheck },
-  { id: 'cleanup', label: 'Limpieza y Remanentes', icon: Eraser },
-  { id: 'remote', label: 'Control Móvil', icon: Smartphone },
+interface NavGroup {
+  label: string;
+  items: {
+    id: AppSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    operatorAllowed?: boolean;
+  }[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Emisión',
+    items: [
+      { id: 'master', label: 'Control Maestro', icon: Radio, operatorAllowed: true },
+      { id: 'schedule', label: 'Parrilla y Horarios', icon: CalendarClock, operatorAllowed: true },
+      { id: 'asrun', label: 'Registro As-Run', icon: ClipboardCheck, operatorAllowed: true },
+    ],
+  },
+  {
+    label: 'Programación',
+    items: [
+      { id: 'generator', label: 'Generador Mensual', icon: CalendarRange },
+      { id: 'ads', label: 'Publicidad y Retorno', icon: Megaphone },
+      { id: 'series', label: 'Series por Capítulos', icon: Clapperboard },
+      { id: 'playlists', label: 'Playlists por Horario', icon: ListMusic },
+    ],
+  },
+  {
+    label: 'Biblioteca',
+    items: [{ id: 'media', label: 'Catálogo Media', icon: Film }],
+  },
+  {
+    label: 'Sistema',
+    items: [
+      { id: 'cleanup', label: 'Limpieza y Remanentes', icon: Eraser },
+      { id: 'system', label: 'Sistema v3', icon: ShieldCheck },
+      { id: 'remote', label: 'Control Móvil', icon: Smartphone, operatorAllowed: true },
+    ],
+  },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -61,6 +96,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenVmixModal,
   operatorLocked = false,
   onToggleOperatorLock,
+  collapsed = false,
+  onToggleCollapse,
+  hasPin = false,
 }) => {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(stationName);
@@ -76,153 +114,235 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-[244px] shrink-0 bg-[#0E131D] border-r border-slate-800/80 flex flex-col justify-between select-none">
-      <div>
+    <aside
+      className={`${
+        collapsed ? 'w-[72px]' : 'w-[248px]'
+      } shrink-0 bg-[#0E131D] border-r border-slate-800/80 flex flex-col justify-between select-none transition-all duration-200`}
+    >
+      <div className="flex-1 min-h-0 overflow-y-auto">
         {/* Station Identity & Master Clock */}
-        <div className="px-5 py-5 border-b border-slate-800/80 space-y-3">
-          {editingName ? (
-            <form onSubmit={(e) => void handleSaveStationName(e)} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                autoFocus
-                maxLength={80}
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                aria-label="Nombre del canal"
-                className="min-w-0 flex-1 bg-[#080B12] border border-amber-500/70 rounded px-2 py-1 text-xs font-medium text-white focus:outline-none"
+        <div
+          className={`${
+            collapsed ? 'px-2.5 py-4' : 'px-4 py-4'
+          } border-b border-slate-800/80 space-y-3`}
+        >
+          {collapsed ? (
+            <div className="flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title="Expandir menú lateral"
+                aria-label="Expandir menú lateral"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+              <div
+                className={`w-2.5 h-2.5 rounded-full ${
+                  isOnAir ? 'bg-red-500 animate-pulse' : 'bg-slate-600'
+                }`}
+                title={isOnAir ? 'Al Aire' : 'En Espera'}
               />
-              <button
-                type="submit"
-                aria-label="Guardar nombre del canal"
-                className="p-1 text-emerald-400 hover:text-emerald-300"
-              >
-                <Check className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Cancelar edición"
-                onClick={() => {
-                  setNameDraft(stationName);
-                  setEditingName(false);
-                }}
-                className="p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </form>
+            </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 text-slate-100">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Tv className="w-5 h-5 text-amber-500 shrink-0" />
-                <span className="font-display font-semibold text-base tracking-tight truncate">
-                  {stationName}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setNameDraft(stationName);
-                  setEditingName(true);
-                }}
-                title="Cambiar nombre del canal"
-                aria-label="Cambiar nombre del canal"
-                className="p-1 text-slate-400 hover:text-amber-400 rounded transition-colors shrink-0"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <div className="bg-[#080B12] border border-slate-800/90 rounded-lg px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-400">Reloj Maestro Local</div>
-            <div className="font-mono text-2xl font-semibold tracking-wider text-white tabular-nums mt-0.5">
-              {clockStr}
-            </div>
-            <div className="mt-1.5 flex items-center gap-2 text-xs">
-              {isOnAir ? (
-                <span className="text-red-400 font-medium flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                  {isAdBreak ? 'Al Aire · Tanda Publicitaria' : 'Al Aire · Emisión Activa'}
-                </span>
+            <>
+              {editingName ? (
+                <form onSubmit={(e) => void handleSaveStationName(e)} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={80}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    aria-label="Nombre del canal"
+                    className="min-w-0 flex-1 bg-[#080B12] border border-amber-500/70 rounded px-2 py-1 text-xs font-medium text-white focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Guardar nombre del canal"
+                    className="p-1 text-emerald-400 hover:text-emerald-300"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Cancelar edición"
+                    onClick={() => {
+                      setNameDraft(stationName);
+                      setEditingName(false);
+                    }}
+                    className="p-1 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
               ) : (
-                <span className="text-slate-400">En Espera · Listo</span>
+                <div className="flex items-center justify-between gap-2 text-slate-100">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Tv className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span className="font-display font-semibold text-sm tracking-tight truncate">
+                      {stationName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNameDraft(stationName);
+                        setEditingName(true);
+                      }}
+                      title="Cambiar nombre del canal"
+                      aria-label="Cambiar nombre del canal"
+                      className="p-1 text-slate-400 hover:text-amber-400 rounded transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    {onToggleCollapse && (
+                      <button
+                        type="button"
+                        onClick={onToggleCollapse}
+                        title="Contraer menú lateral"
+                        aria-label="Contraer menú lateral"
+                        className="hidden lg:inline-flex p-1 text-slate-400 hover:text-white rounded transition-colors"
+                      >
+                        <PanelLeftClose className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
-            </div>
-          </div>
+
+              <div className="bg-[#080B12] border border-slate-800/90 rounded-xl px-3.5 py-2.5">
+                <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-500">
+                  <span>Reloj Maestro</span>
+                  <span className={isOnAir ? 'text-red-400 font-semibold' : 'text-slate-500'}>
+                    {isOnAir ? (isAdBreak ? 'Tanda' : 'Al Aire') : 'Listo'}
+                  </span>
+                </div>
+                <div className="font-mono text-2xl font-semibold tracking-wider text-white tabular-nums mt-0.5">
+                  {clockStr}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Navigation Links */}
-        <nav className="p-3 space-y-1" aria-label="Secciones del automatizador">
-          {NAV_ITEMS.filter(
-            (item) =>
-              !operatorLocked ||
-              item.id === 'master' ||
-              item.id === 'schedule' ||
-              item.id === 'asrun' ||
-              item.id === 'remote'
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = activeSection === item.id;
+        {/* Grouped Navigation Links */}
+        <nav className={collapsed ? 'p-2 space-y-2' : 'p-3 space-y-4'} aria-label="Secciones del automatizador">
+          {NAV_GROUPS.map((group) => {
+            const visibleItems = group.items.filter((item) => !operatorLocked || item.operatorAllowed);
+            if (visibleItems.length === 0) return null;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectSection(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap text-left ${
-                  active
-                    ? 'bg-slate-800/90 text-white border border-slate-700/80'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/40 border border-transparent'
-                }`}
-              >
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${active ? 'text-amber-400' : 'text-slate-500'}`}
-                />
-                <span className="truncate">{item.label}</span>
-              </button>
+              <div key={group.label} className="space-y-1">
+                {!collapsed && (
+                  <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    {group.label}
+                  </div>
+                )}
+                <div className="space-y-0.5">
+                  {visibleItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onSelectSection(item.id)}
+                        title={collapsed ? item.label : undefined}
+                        className={`w-full flex items-center ${
+                          collapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
+                        } rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap text-left ${
+                          active
+                            ? 'bg-slate-800/95 text-white border border-slate-700/80'
+                            : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/40 border border-transparent'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${active ? 'text-amber-400' : 'text-slate-500'}`}
+                        />
+                        {!collapsed && <span className="truncate">{item.label}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </nav>
       </div>
 
       {/* Operator Mode & vMix Connection Summary */}
-      <div className="p-3 border-t border-slate-800/80 space-y-2">
+      <div className="p-2.5 border-t border-slate-800/80 space-y-2">
         {onToggleOperatorLock && (
           <button
             type="button"
             onClick={onToggleOperatorLock}
-            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium border transition-colors ${
+            title={
+              operatorLocked
+                ? hasPin
+                  ? 'Desbloquear cabina (requiere PIN)'
+                  : 'Desbloquear modo administrador'
+                : 'Activar modo Cabina Protegida'
+            }
+            className={`w-full flex items-center ${
+              collapsed ? 'justify-center px-2 py-2' : 'justify-between px-3 py-2'
+            } rounded-lg text-xs font-medium border transition-colors ${
               operatorLocked
                 ? 'bg-amber-950/40 border-amber-600/60 text-amber-200'
                 : 'bg-[#111827] hover:bg-slate-800/80 border-slate-800 text-slate-300'
             }`}
           >
-            <span className="flex items-center gap-2">
-              {operatorLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5 text-slate-400" />}
-              {operatorLocked ? 'Cabina Protegida' : 'Modo Administrador'}
+            <span className="flex items-center gap-2 min-w-0">
+              {operatorLocked ? (
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+              {!collapsed && (
+                <span className="truncate">
+                  {operatorLocked ? 'Cabina Protegida' : 'Modo Admin'}
+                </span>
+              )}
             </span>
-            <span className="text-[10px] font-mono opacity-80">
-              {operatorLocked ? 'ON' : 'OFF'}
-            </span>
+            {!collapsed && (
+              <span className="text-[10px] font-mono opacity-80 shrink-0">
+                {operatorLocked ? (hasPin ? 'PIN' : 'ON') : 'OFF'}
+              </span>
+            )}
           </button>
         )}
+
         <button
           type="button"
           onClick={onOpenVmixModal}
-          className="w-full text-left px-3.5 py-3 rounded-lg bg-[#111827] hover:bg-slate-800/80 border border-slate-800 transition-colors space-y-1"
+          title={collapsed ? `Salida vMix · ${vmixConfig.host}:${vmixConfig.port}` : undefined}
+          className={`w-full ${
+            collapsed ? 'p-2 flex justify-center' : 'text-left px-3 py-2.5 space-y-0.5'
+          } rounded-lg bg-[#111827] hover:bg-slate-800/80 border border-slate-800 transition-colors`}
         >
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-200">Salida vMix</span>
-            <span className={vmixConnected ? 'text-emerald-400 font-medium' : 'text-amber-400'}>
-              {vmixConfig.connectionMode === 'simulator'
-                ? 'Simulador'
-                : vmixConnected
-                ? 'Conectado'
-                : 'Sin enlace'}
-            </span>
-          </div>
-          <div className="font-mono text-xs text-slate-400 truncate">
-            {vmixConfig.host}:{vmixConfig.port} · {vmixConfig.defaultTransition}
-          </div>
+          {collapsed ? (
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                vmixConnected ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
+          ) : (
+            <>
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-200">Salida vMix</span>
+                <span className={vmixConnected ? 'text-emerald-400 font-medium' : 'text-amber-400'}>
+                  {vmixConfig.connectionMode === 'simulator'
+                    ? 'Simulador'
+                    : vmixConnected
+                    ? 'Conectado'
+                    : 'Sin enlace'}
+                </span>
+              </div>
+              <div className="font-mono text-[11px] text-slate-400 truncate">
+                {vmixConfig.host}:{vmixConfig.port}
+              </div>
+            </>
+          )}
         </button>
       </div>
     </aside>

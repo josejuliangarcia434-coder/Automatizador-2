@@ -29,6 +29,7 @@ import {
 } from '../utils/vmixApi';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
 import { selectTrafficSpotsForBreak, TrafficConfig } from '../utils/trafficConfig';
+import { getMediaTrim, loadV3Settings } from '../utils/v3WorkspacePrefs';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
@@ -654,6 +655,10 @@ export function usePlayoutEngine({
       activeAdManagedKeyRef.current = null;
       const isLive = block.sourceType === 'live';
       const prefs = loadLocalBroadcastPrefs();
+      const v3 = loadV3Settings();
+      const trim = !isLive && block.mediaId ? getMediaTrim(block.mediaId, v3) : { trimStartSec: 0, trimEndSec: 0 };
+      const effectiveStartSec =
+        isLive ? 0 : startAtSec > 0 ? startAtSec : Math.min(Math.max(0, block.durationSec - 1), trim.trimStartSec);
 
       let loadRes: {
         ok: boolean;
@@ -733,8 +738,8 @@ export function usePlayoutEngine({
       activeManagedKeyRef.current = loadRes.isManagedInput ? inputTarget : null;
 
       await transitionAndEnsureOnAir(vmixConfig, inputTarget, {
-        startAtSec: isLive ? 0 : startAtSec,
-        restartIfZero: !isLive && startAtSec <= 0,
+        startAtSec: effectiveStartSec,
+        restartIfZero: !isLive && effectiveStartSec <= 0,
         onCommand: appendLog,
       });
 
@@ -769,8 +774,17 @@ export function usePlayoutEngine({
         }
       }
 
+      const shouldShowOverlay =
+        vmixConfig.enableOverlays &&
+        (isLive
+          ? !v3.overlayRules.hideOnLive
+          : block.category === 'ad'
+          ? !v3.overlayRules.hideOnAds
+          : block.category === 'bumper'
+          ? !v3.overlayRules.hideOnBumpers
+          : v3.overlayRules.showOnPrograms);
       if (vmixConfig.enableOverlays) {
-        await setVmixOverlayState(vmixConfig, true);
+        await setVmixOverlayState(vmixConfig, shouldShowOverlay);
       }
 
       if (overrideDateKey) {
@@ -785,10 +799,10 @@ export function usePlayoutEngine({
         autoFollow: ensureAutoFollow ? true : prev.autoFollow,
         dateKey: overrideDateKey || prev.dateKey,
         currentBlockId: block.id,
-        elapsedSec: isLive ? 0 : startAtSec,
-        anchorElapsedSec: isLive ? 0 : startAtSec,
+        elapsedSec: effectiveStartSec,
+        anchorElapsedSec: effectiveStartSec,
         anchorTimestampMs: nowMs,
-        overlayActive: vmixConfig.enableOverlays ? true : prev.overlayActive,
+        overlayActive: vmixConfig.enableOverlays ? shouldShowOverlay : prev.overlayActive,
         interruptedProgram: null,
         emergencyActive: false,
         preloadedBlockId: null,
@@ -1174,7 +1188,8 @@ export function usePlayoutEngine({
           void setVmixInputVolume(vmixConfig, adTargetInput, prefs.adAudioVolume);
         }
 
-        if (vmixConfig.enableOverlays) {
+        const v3Ads = loadV3Settings();
+        if (vmixConfig.enableOverlays && v3Ads.overlayRules.hideOnAds) {
           await setVmixOverlayState(vmixConfig, false);
         }
 
@@ -1185,7 +1200,8 @@ export function usePlayoutEngine({
         setPlayout((prev) => ({
           ...prev,
           isRunning: true,
-          overlayActive: vmixConfig.enableOverlays ? false : prev.overlayActive,
+          overlayActive:
+            vmixConfig.enableOverlays && v3Ads.overlayRules.hideOnAds ? false : prev.overlayActive,
           lastError: null,
           interruptedProgram: {
             blockId: currentBlock.id,
@@ -1398,7 +1414,8 @@ export function usePlayoutEngine({
         await dispatchVmix('Pause', { Input: listTarget });
       }
 
-      if (vmixConfig.enableOverlays) {
+      const v3Res = loadV3Settings();
+      if (vmixConfig.enableOverlays && v3Res.overlayRules.showOnPrograms) {
         await setVmixOverlayState(vmixConfig, true);
       }
 
@@ -1409,7 +1426,8 @@ export function usePlayoutEngine({
         elapsedSec: resumeSec,
         anchorElapsedSec: resumeSec,
         anchorTimestampMs: nowMs,
-        overlayActive: vmixConfig.enableOverlays ? true : prev.overlayActive,
+        overlayActive:
+          vmixConfig.enableOverlays && v3Res.overlayRules.showOnPrograms ? true : prev.overlayActive,
         interruptedProgram: null,
         lastError:
           !res.activeConfirmed && vmixConfig.connectionMode !== 'simulator'
@@ -1855,8 +1873,16 @@ export function usePlayoutEngine({
       }
 
       // Preload upcoming file block into vMix Preview ONCE (never retry-loop on failure!)
+      const activeTrim =
+        activeBlk.sourceType !== 'live' && activeBlk.mediaId
+          ? getMediaTrim(activeBlk.mediaId)
+          : { trimStartSec: 0, trimEndSec: 0 };
+      const effectiveBlockEndSec = Math.max(
+        activeTrim.trimStartSec + 1,
+        activeBlk.durationSec - activeTrim.trimEndSec
+      );
       const preloadLeadSec = Math.max(5, Math.min(60, vmixConfig.preloadLeadSec ?? 12));
-      const remainingBlockSec = activeBlk.durationSec - nextElapsed;
+      const remainingBlockSec = effectiveBlockEndSec - nextElapsed;
       if (
         vmixConfig.enablePreloadPreview !== false &&
         vmixStatusRef.current.connected &&
@@ -1898,9 +1924,9 @@ export function usePlayoutEngine({
         }
       }
 
-      // Check end of current block (respect manual return mode on live feeds)
+      // Check end of current block (respect In/Out trim and manual return mode on live feeds)
       const shouldEndBlock =
-        nextElapsed >= activeBlk.durationSec &&
+        nextElapsed >= effectiveBlockEndSec &&
         !(activeBlk.sourceType === 'live' && activeBlk.liveReturnMode === 'manual');
 
       if (shouldEndBlock) {

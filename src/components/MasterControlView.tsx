@@ -620,15 +620,19 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
 
             <div className="relative z-10 flex items-end justify-between gap-4 pt-3 border-t border-white/10">
               <div>
-                <div className="text-[11px] text-slate-400">Timecode Actual</div>
-                <div className="font-mono text-xl font-semibold text-white tabular-nums">
-                  {secondsToTimecode(pgmElapsed, true)}
+                <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                  Tiempo restante
+                </div>
+                <div className="font-mono text-3xl sm:text-4xl font-bold text-white tabular-nums leading-none mt-0.5">
+                  -{secondsToTimecode(pgmRemaining)}
                 </div>
               </div>
-              <div className="text-right">
-                <div className="text-[11px] text-slate-400">Duración Bloque</div>
-                <div className="font-mono text-sm text-slate-300 tabular-nums">
-                  {secondsToTimecode(pgmDuration)}
+              <div className="text-right space-y-0.5">
+                <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  Transcurrido {secondsToTimecode(pgmElapsed)}
+                </div>
+                <div className="font-mono text-xs text-slate-300 tabular-nums">
+                  Total {secondsToTimecode(pgmDuration)}
                 </div>
               </div>
             </div>
@@ -793,15 +797,47 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
             </div>
 
             {nextBlock ? (
-              <div className="space-y-2">
-                <div className="text-base font-display font-semibold text-white">
-                  {nextBlock.title}
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <div className="text-base font-display font-semibold text-white">
+                    {nextBlock.title}
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    {nextBlock.subtitle} · {formatDurationCompact(nextBlock.durationSec)} ·{' '}
+                    {nextBlock.isFixedTime ? 'Horario Fijo' : 'Secuencial'}
+                  </div>
                 </div>
-                <div className="text-xs text-slate-400">
-                  {nextBlock.subtitle} · {formatDurationCompact(nextBlock.durationSec)} ·{' '}
-                  {nextBlock.isFixedTime ? 'Horario Fijo' : 'Secuencial'}
-                </div>
-                <div className="pt-2">
+
+                {activeDay && (() => {
+                  const idx = activeDay.blocks.findIndex((b) => b.id === nextBlock.id);
+                  const queue = idx >= 0 ? activeDay.blocks.slice(idx + 1, idx + 4) : [];
+                  if (queue.length === 0) return null;
+                  return (
+                    <div className="border-t border-slate-800/80 pt-2 space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Después en fila
+                      </div>
+                      {queue.map((qb) => (
+                        <div
+                          key={qb.id}
+                          className="flex items-center justify-between gap-2 text-xs text-slate-300"
+                        >
+                          <span className="truncate">
+                            <span className="font-mono text-slate-500 mr-2">
+                              {qb.startTime.slice(0, 5)}
+                            </span>
+                            {qb.title}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500 shrink-0 tabular-nums">
+                            {formatDurationCompact(qb.durationSec)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+
+                <div className="pt-1">
                   <button
                     type="button"
                     onClick={() => onTakeBlock(nextBlock)}

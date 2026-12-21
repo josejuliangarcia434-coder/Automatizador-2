@@ -1236,7 +1236,7 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
                 className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium rounded-md flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Sparkles className="w-3 h-3 text-amber-400" />
-                Rellenar Huecos ({audit247.gapCount})
+                Cierre de Hora · Rellenar Huecos ({audit247.gapCount})
               </button>
               <button
                 type="button"
@@ -1248,6 +1248,66 @@ export const ScheduleGridView: React.FC<ScheduleGridViewProps> = ({
               </button>
             </div>
           )}
+        </div>
+
+        {/* Visual 24-Hour Timeline Strip (v3) */}
+        <div className="px-4 pb-3 space-y-1.5">
+          <div className="relative h-5 w-full rounded-md bg-[#080B12] border border-slate-800 overflow-hidden">
+            {currentDay.blocks.map((blk) => {
+              const startSec = Math.max(0, timecodeToSeconds(blk.startTime));
+              const durSec = Math.max(
+                1,
+                computeBlockTotalDurationWithAds(blk, adPodMap, mediaMap)
+              );
+              const leftPct = Math.min(100, (startSec / 86400) * 100);
+              const widthPct = Math.max(0.35, Math.min(100 - leftPct, (durSec / 86400) * 100));
+              const colorClass =
+                blk.sourceType === 'live'
+                  ? 'bg-red-500/85'
+                  : blk.sourceType === 'series_episode'
+                  ? 'bg-violet-500/80'
+                  : blk.category === 'ad'
+                  ? 'bg-amber-500/85'
+                  : blk.sourceType === 'filler' || blk.category === 'bumper'
+                  ? 'bg-sky-500/70'
+                  : 'bg-emerald-500/75';
+              return (
+                <div
+                  key={blk.id}
+                  title={`${blk.startTime.slice(0, 5)} · ${blk.title} (${formatDurationCompact(durSec)})`}
+                  className={`absolute top-0 bottom-0 border-r border-[#080B12]/70 ${colorClass}`}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                />
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
+            <span>00:00</span>
+            <span>06:00</span>
+            <span>12:00</span>
+            <span>18:00</span>
+            <span>24:00</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-xs bg-red-500/85" /> En Vivo
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-xs bg-violet-500/80" /> Series
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-xs bg-emerald-500/75" /> Programas / Cine
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-xs bg-amber-500/85" /> Publicidad
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-xs bg-sky-500/70" /> Cortos / Relleno
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-xs bg-[#080B12] border border-slate-700" /> Hueco libre
+            </span>
+          </div>
         </div>
 
         {auditOpen && (
