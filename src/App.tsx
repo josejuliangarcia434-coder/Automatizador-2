@@ -262,13 +262,23 @@ function BroadcastWorkspace() {
           return { ok: true, message: 'Cortinilla de Emergencia activada.' };
         }
         case 'REQUEST_REFRESH': {
+          if (store.isCloudActive) {
+            await store.reloadCloudWorkspace();
+            return {
+              ok: true,
+              message:
+                cmd.targetId === 'workspace'
+                  ? 'Cambios de programación sincronizados en la PC.'
+                  : 'Estado y programación de cabina actualizados.',
+            };
+          }
           return { ok: true, message: 'Estado de cabina actualizado.' };
         }
         default:
           return { ok: false, message: 'Orden no reconocida.' };
       }
     },
-    [engine]
+    [engine, store]
   );
 
   const remoteHost = useRemoteControlHost({

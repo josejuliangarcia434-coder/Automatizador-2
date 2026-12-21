@@ -20,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   Smartphone,
   Wifi,
   WifiOff,
@@ -27,17 +28,19 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
 import { useRemoteControlClient } from '../hooks/useRemoteControl';
+import { MobileStudioModule, MobileStudioView } from './MobileStudioView';
 import { secondsToTimecode, pad2 } from '../utils/timecode';
 
 export const MobileRemoteView: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'control' | 'rundown'>('control');
+  const [tab, setTab] = useState<'control' | 'rundown' | 'studio'>('control');
+  const [studioModule, setStudioModule] = useState<MobileStudioModule>('hub');
+  const [studioActivated, setStudioActivated] = useState(false);
   const [selectedPodId, setSelectedPodId] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmEmergency, setConfirmEmergency] = useState(false);
-  const [confirmBlockId, setConfirmBlockId] = useState<string | null>(null);
   const [seenAckId, setSeenAckId] = useState('');
 
   useEffect(() => {
@@ -62,10 +65,10 @@ export const MobileRemoteView: React.FC = () => {
   }, [confirmEmergency]);
 
   useEffect(() => {
-    if (!confirmBlockId) return;
-    const t = window.setTimeout(() => setConfirmBlockId(null), 5000);
-    return () => window.clearTimeout(t);
-  }, [confirmBlockId]);
+    if (tab === 'rundown' || tab === 'studio') {
+      setStudioActivated(true);
+    }
+  }, [tab]);
 
   const isCloudActive = Boolean(user && user.emailVerified);
   const remote = useRemoteControlClient(isCloudActive ? user!.uid : null, isCloudActive);
@@ -241,8 +244,14 @@ export const MobileRemoteView: React.FC = () => {
     );
   }
 
+  const isWideStudioView = tab === 'studio' && studioModule !== 'hub' && studioModule !== 'quick_rundown';
+
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col max-w-lg mx-auto">
+    <div
+      className={`min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col mx-auto ${
+        isWideStudioView ? 'max-w-5xl' : 'max-w-lg'
+      }`}
+    >
       {/* Compact Sticky Header */}
       <header className="sticky top-0 z-20 px-4 py-3 bg-[#0E131D]/95 backdrop-blur border-b border-slate-800/80 flex items-center justify-between gap-3">
         <div className="min-w-0">
@@ -329,8 +338,9 @@ export const MobileRemoteView: React.FC = () => {
           </div>
         )}
 
-        {/* On-Air Hero Monitor Card */}
-        <section className="bg-[#111827] border border-slate-800 rounded-2xl p-4 space-y-3">
+        {/* On-Air Hero Monitor Card (Full on Control tab to keep Programming spacious) */}
+        {tab === 'control' && (
+          <section className="bg-[#111827] border border-slate-800 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span
               className={`font-semibold tracking-wide ${
@@ -393,8 +403,9 @@ export const MobileRemoteView: React.FC = () => {
             </div>
           )}
         </section>
+        )}
 
-        {tab === 'control' ? (
+        {tab === 'control' && (
           <div className="space-y-3">
             {/* Primary Action: Sync to Wall Clock */}
             <button
@@ -574,73 +585,20 @@ export const MobileRemoteView: React.FC = () => {
                 : 'Cortinilla de Emergencia'}
             </button>
           </div>
-        ) : (
-          /* Today's Rundown Tab */
-          <div className="space-y-2">
-            {!remote.todayDay || remote.todayDay.blocks.length === 0 ? (
-              <div className="bg-[#111827] border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
-                No hay bloques sincronizados para el día {status?.dateKey || 'de hoy'}.
-              </div>
-            ) : (
-              remote.todayDay.blocks.map((blk) => {
-                const isActive = status?.currentBlockId === blk.id;
-                const isConfirming = confirmBlockId === blk.id;
-                return (
-                  <div
-                    key={blk.id}
-                    className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 ${
-                      isActive
-                        ? 'bg-amber-950/30 border-amber-600/70'
-                        : 'bg-[#111827] border-slate-800'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
-                        <span>{blk.startTime.slice(0, 5)}</span>
-                        {blk.isFixedTime && (
-                          <span className="text-amber-400 font-sans font-medium">Fijo</span>
-                        )}
-                        {blk.sourceType === 'live' && (
-                          <span className="text-red-400 font-sans font-medium">En Vivo</span>
-                        )}
-                      </div>
-                      <div className="text-sm font-semibold text-white truncate mt-0.5">
-                        {blk.title}
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate">
-                        {secondsToTimecode(blk.durationSec)}
-                        {blk.adBreaks.length > 0 ? ` · ${blk.adBreaks.length} cortes` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={remote.sending}
-                      onClick={() => {
-                        if (isActive) {
-                          void remote.sendCommand('TAKE_BLOCK', `Reiniciar: ${blk.title}`, blk.id);
-                          return;
-                        }
-                        if (status?.isRunning && !isConfirming) {
-                          setConfirmBlockId(blk.id);
-                          return;
-                        }
-                        setConfirmBlockId(null);
-                        void remote.sendCommand('TAKE_BLOCK', `Emitir: ${blk.title}`, blk.id);
-                      }}
-                      className={`min-h-[42px] px-3.5 rounded-lg text-xs font-semibold shrink-0 transition ${
-                        isActive
-                          ? 'bg-red-600 text-white'
-                          : isConfirming
-                          ? 'bg-amber-600 text-white'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
-                      }`}
-                    >
-                      {isActive ? 'Al Aire' : isConfirming ? 'Confirmar' : 'Emitir'}
-                    </button>
-                  </div>
-                );
-              })
-            )}
+        )}
+
+        {/* Lazily mounted Programming Studio (stays alive across tabs once opened) */}
+        {studioActivated && (
+          <div className={tab === 'rundown' || tab === 'studio' ? 'block' : 'hidden'}>
+            <MobileStudioView
+              mode={tab === 'rundown' ? 'rundown' : 'studio'}
+              activeModule={studioModule}
+              onSelectModule={setStudioModule}
+              remoteStatus={status}
+              sending={remote.sending}
+              onSendCommand={remote.sendCommand}
+              onJumpToControl={() => setTab('control')}
+            />
           </div>
         )}
       </main>
@@ -648,7 +606,9 @@ export const MobileRemoteView: React.FC = () => {
       {/* Bottom Thumb Navigation Bar */}
       <nav
         aria-label="Navegación móvil"
-        className="fixed bottom-0 inset-x-0 max-w-lg mx-auto bg-[#0E131D]/95 backdrop-blur border-t border-slate-800 grid grid-cols-2"
+        className={`fixed bottom-0 inset-x-0 mx-auto bg-[#0E131D]/95 backdrop-blur border-t border-slate-800 grid grid-cols-3 ${
+          isWideStudioView ? 'max-w-5xl' : 'max-w-lg'
+        }`}
       >
         <button
           type="button"
@@ -669,6 +629,21 @@ export const MobileRemoteView: React.FC = () => {
         >
           <CalendarClock className="w-4 h-4" />
           Escaleta ({remote.todayDay?.blocks.length || 0})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (tab === 'studio' && studioModule !== 'hub') {
+              setStudioModule('hub');
+            }
+            setTab('studio');
+          }}
+          className={`min-h-[58px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition ${
+            tab === 'studio' ? 'text-amber-400' : 'text-slate-400'
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+          Programar
         </button>
       </nav>
     </div>

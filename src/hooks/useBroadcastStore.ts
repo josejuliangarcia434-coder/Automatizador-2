@@ -266,7 +266,7 @@ export function useBroadcastStore() {
     vmixConfig,
   ]);
 
-  const loadCloudWorkspace = useCallback(async (uid: string, displayName: string) => {
+  const loadCloudWorkspace = useCallback(async (uid: string, displayName: string, skipAutoSeed = false) => {
     setLoadingCloud(true);
     setSyncError(null);
 
@@ -342,7 +342,7 @@ export function useBroadcastStore() {
       }
 
       // First-time cloud workspace seeding
-      if (cloudMedia.length === 0 && !hasSeededCloud.current) {
+      if (!skipAutoSeed && cloudMedia.length === 0 && !hasSeededCloud.current) {
         hasSeededCloud.current = true;
         const seed = createSeedWorkspaceData(uid);
         const batch = writeBatch(db);
@@ -511,6 +511,12 @@ export function useBroadcastStore() {
     });
     return unsub;
   }, [loadCloudWorkspace]);
+
+  const reloadCloudWorkspace = useCallback(async () => {
+    if (!user || !user.emailVerified) return false;
+    await loadCloudWorkspace(user.uid, user.displayName || 'Operador', true);
+    return true;
+  }, [loadCloudWorkspace, user]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
@@ -1946,5 +1952,6 @@ export function useBroadcastStore() {
     saveVmixConfig,
     exportWorkspaceBackup,
     importWorkspaceBackup,
+    reloadCloudWorkspace,
   };
 }
