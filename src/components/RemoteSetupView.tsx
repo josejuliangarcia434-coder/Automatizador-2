@@ -25,6 +25,34 @@ interface RemoteSetupViewProps {
   onSignIn: () => void;
 }
 
+const REMOTE_URL_PREF_KEY = 'canalflow_remote_public_url_v1';
+const DEFAULT_PUBLIC_REMOTE_BASE = 'https://ais-pre-yproiiacrbuhgrzv4zjusp-268813769593.us-east1.run.app/';
+
+function getDefaultRemoteUrl(): string {
+  try {
+    const saved = localStorage.getItem(REMOTE_URL_PREF_KEY);
+    if (saved && /^https?:\/\//i.test(saved.trim())) {
+      return saved.trim();
+    }
+  } catch {
+    // Ignore
+  }
+  if (typeof window === 'undefined') {
+    return `${DEFAULT_PUBLIC_REMOTE_BASE}?remote=1`;
+  }
+  const host = window.location.hostname;
+  const isLocal =
+    window.location.protocol === 'file:' ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0';
+  if (isLocal) {
+    return `${DEFAULT_PUBLIC_REMOTE_BASE}?remote=1`;
+  }
+  const base = window.location.origin + window.location.pathname;
+  return `${base}?remote=1`;
+}
+
 export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
   isCloudActive,
   userDisplayName,
@@ -37,12 +65,37 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
   onSignIn,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [remoteUrl, setRemoteUrl] = useState<string>(() => getDefaultRemoteUrl());
+  const [editingUrl, setEditingUrl] = useState(false);
+  const [urlDraft, setUrlDraft] = useState(remoteUrl);
 
-  const remoteUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    const base = window.location.origin + window.location.pathname;
-    return `${base}?remote=1`;
+  const isLocalDetected = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname;
+    return (
+      window.location.protocol === 'file:' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0'
+    );
   }, []);
+
+  const handleSaveUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = urlDraft.trim();
+    if (!/^https?:\/\//i.test(cleaned)) return;
+    const normalized = cleaned.includes('remote=1')
+      ? cleaned
+      : `${cleaned}${cleaned.includes('?') ? '&' : '?'}remote=1`;
+    setRemoteUrl(normalized);
+    setUrlDraft(normalized);
+    try {
+      localStorage.setItem(REMOTE_URL_PREF_KEY, normalized);
+    } catch {
+      // Ignore
+    }
+    setEditingUrl(false);
+  };
 
   const handleCopy = async () => {
     try {
@@ -82,58 +135,108 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
         </label>
       </div>
 
-      {!isCloudActive ? (
-        <div className="bg-[#111827] border border-amber-700/60 rounded-xl p-6 space-y-4">
-          <div className="flex items-start gap-3">
+      {!isCloudActive && (
+        <div className="bg-[#111827] border border-amber-700/60 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
             <Cloud className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-white">
-                Conecta tu cuenta Google para activar el control móvil
+                Conecta tu cuenta Google para enlazar esta cabina con el móvil
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                El enlace entre tu celular y esta cabina viaja cifrado a través de tu cuenta privada de Firebase. No requiere abrir puertos ni configurar tu router.
+                El código QR ya está listo abajo, pero debes iniciar sesión con Google en esta PC y en tu celular (con la misma cuenta) para que viajen las órdenes sin abrir puertos.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onSignIn}
-            className="px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors"
+            className="px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors shrink-0"
           >
             Conectar Cuenta Google
           </button>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
-          {/* QR & Pairing Card */}
-          <div className="md:col-span-5 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col items-center text-center space-y-4">
-            <div className="bg-white p-3 rounded-xl">
-              <QRCodeSVG value={remoteUrl || 'https://localhost/?remote=1'} size={168} />
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+        {/* QR & Pairing Card */}
+        <div className="md:col-span-5 bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-col items-center text-center space-y-4">
+          <div className="bg-white p-3 rounded-xl">
+            <QRCodeSVG value={remoteUrl || `${DEFAULT_PUBLIC_REMOTE_BASE}?remote=1`} size={168} />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-white">
+              Escanea con tu celular
             </div>
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-white">
-                Escanea con tu celular
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Abre el enlace en tu móvil e inicia sesión con la cuenta{' '}
-                <strong className="text-slate-200">{userDisplayName || 'de cabina'}</strong>.
-                Puedes agregarla a la pantalla de inicio como app.
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Abre el enlace en tu móvil e inicia sesión con la cuenta{' '}
+              <strong className="text-slate-200">{userDisplayName || 'de cabina'}</strong>.
+              Puedes agregarla a la pantalla de inicio como app.
+            </p>
+            {isLocalDetected && (
+              <p className="text-[10px] text-amber-300/90 pt-0.5">
+                App de escritorio detectada: usando la URL pública para que funcione desde cualquier celular.
               </p>
-            </div>
-            <div className="w-full space-y-2">
+            )}
+          </div>
+          <div className="w-full space-y-2">
+            {editingUrl ? (
+              <form onSubmit={handleSaveUrl} className="space-y-2 text-left">
+                <input
+                  type="url"
+                  value={urlDraft}
+                  onChange={(e) => setUrlDraft(e.target.value)}
+                  placeholder="https://.../?remote=1"
+                  className="w-full bg-[#0B0F17] border border-amber-500/70 rounded-lg px-3 py-2 font-mono text-[11px] text-white focus:outline-none"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    className="flex-1 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+                  >
+                    Guardar URL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUrlDraft(remoteUrl);
+                      setEditingUrl(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            ) : (
               <div className="bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 font-mono text-[11px] text-slate-300 truncate">
                 {remoteUrl}
               </div>
+            )}
+            <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                className="w-full py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                className="flex-1 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 {copied ? 'Enlace copiado' : 'Copiar enlace móvil'}
               </button>
+              {!editingUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrlDraft(remoteUrl);
+                    setEditingUrl(true);
+                  }}
+                  className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium"
+                >
+                  Editar
+                </button>
+              )}
             </div>
           </div>
+        </div>
 
           {/* Host Status & Command Log */}
           <div className="md:col-span-7 space-y-5">
@@ -216,7 +319,6 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
             </div>
           </div>
         </div>
-      )}
     </div>
   );
 };
