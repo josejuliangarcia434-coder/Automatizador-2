@@ -460,7 +460,7 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
               type="button"
               onClick={onStartBroadcast}
               disabled={playout.isRunning && !playout.emergencyActive}
-              title="Enviar el video al aire en vMix"
+              title="Entrar al aire en vMix en el minuto exacto de la parrilla en segundo plano"
               className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white"
             >
               <Play className="w-3.5 h-3.5" />
@@ -510,6 +510,19 @@ export const MasterControlView: React.FC<MasterControlViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Live Silence Guard Notice */}
+      {playout.isRunning && !interrupted && currentBlock?.sourceType === 'live' && (
+        <div className="bg-emerald-950/30 border border-emerald-500/35 rounded-xl px-4 py-2.5 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              <strong className="font-semibold text-white">Modo En Vivo silencioso activo:</strong>{' '}
+              toda interacción y consulta automática con vMix está detenida (sin títulos, precargas ni sondeo) para no afectar tu transmisión en vivo.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Signal QC Alert Banner */}
       {playout.qcAlert && (

@@ -17,7 +17,13 @@ import {
   Undo2,
   AlertTriangle,
 } from 'lucide-react';
-import { MediaItem, Series } from '../types/broadcast';
+import { MediaItem, Series, VmixConfig } from '../types/broadcast';
+import {
+  fetchVmixStatus,
+  setVmixOverlayState,
+  setVmixTitleText,
+  VmixInputInfo,
+} from '../utils/vmixApi';
 import {
   ActivityEntry,
   AudioCategoryPresets,
@@ -36,12 +42,16 @@ import {
   updateAudioCategoryPresets,
   updateBroadcastDayStartHour,
   updateOverlayRules,
+  updateTitleTemplatesConfig,
   verifyWorkspaceFilesOnDisk,
+  VmixTitleSlotConfig,
+  VmixTitleTemplatesConfig,
 } from '../utils/v3WorkspacePrefs';
 
 interface SystemHubViewProps {
   mediaItems: MediaItem[];
   seriesList: Series[];
+  vmixConfig?: VmixConfig;
   onRestoreTrashEntry: (entry: TrashEntry) => Promise<void>;
   onRelinkMediaPath: (mediaId: string, newPath: string, newDurationSec?: number) => Promise<void>;
   onRelinkSeriesEpisodePath: (
@@ -77,6 +87,7 @@ function formatRelativeTime(tsMs: number): string {
 export const SystemHubView: React.FC<SystemHubViewProps> = ({
   mediaItems,
   seriesList,
+  vmixConfig,
   onRestoreTrashEntry,
   onRelinkMediaPath,
   onRelinkSeriesEpisodePath,
@@ -102,10 +113,85 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
   const [trash, setTrash] = useState<TrashEntry[]>(() => loadTrashEntries());
   const [confirmClearTrash, setConfirmClearTrash] = useState(false);
 
-  // Overlay rules
+  // Overlay rules & Lower-Third Title templates
   const [overlayRules, setOverlayRules] = useState<OverlayAutoRules>(
     () => loadV3Settings().overlayRules
   );
+  const [titleTemplates, setTitleTemplates] = useState<VmixTitleTemplatesConfig>(
+    () => loadV3Settings().titleTemplates
+  );
+  const [vmixDetectedInputs, setVmixDetectedInputs] = useState<VmixInputInfo[]>([]);
+  const [scanningVmixTitles, setScanningVmixTitles] = useState(false);
+
+  const persistTitleTemplates = (next: VmixTitleTemplatesConfig) => {
+    setTitleTemplates(next);
+    updateTitleTemplatesConfig(next);
+    onOperationalPrefsChanged?.();
+  };
+
+  const updateTitleSlot = (
+    slotKey: 'nowPlaying' | 'upNext',
+    patch: Partial<VmixTitleSlotConfig>
+  ) => {
+    persistTitleTemplates({
+      ...titleTemplates,
+      [slotKey]: { ...titleTemplates[slotKey], ...patch },
+    });
+  };
+
+  const handleScanVmixTitleInputs = async () => {
+    if (!vmixConfig) return;
+    setScanningVmixTitles(true);
+    try {
+      const res = await fetchVmixStatus(vmixConfig);
+      if (!res.connected) {
+        setNotice(`No se pudo conectar a vMix (${res.error || 'sin respuesta'}).`);
+        return;
+      }
+      setVmixDetectedInputs(res.inputs);
+      setNotice(`Se detectaron ${res.inputs.length} inputs cargados en vMix.`);
+    } finally {
+      setScanningVmixTitles(false);
+    }
+  };
+
+  const handleTestTitleSlot = async (
+    slotKey: 'nowPlaying' | 'upNext',
+    visible: boolean
+  ) => {
+    if (!vmixConfig) return;
+    const slot = titleTemplates[slotKey];
+    const label = slotKey === 'nowPlaying' ? 'Estás viendo' : 'A continuación';
+    if (visible) {
+      if (slot.titleField.trim()) {
+        await setVmixTitleText(
+          vmixConfig,
+          slot.inputNumber,
+          slot.titleField,
+          slotKey === 'nowPlaying' ? 'Ejemplo: Programa Actual' : 'Ejemplo: Siguiente Programa'
+        );
+      }
+      if (slot.subtitleField.trim()) {
+        await setVmixTitleText(
+          vmixConfig,
+          slot.inputNumber,
+          slot.subtitleField,
+          slotKey === 'nowPlaying' ? 'Canal en vivo' : '16:00'
+        );
+      }
+    }
+    const res = await setVmixOverlayState(
+      vmixConfig,
+      visible,
+      slot.overlayChannel,
+      slot.inputNumber
+    );
+    setNotice(
+      res.ok
+        ? `${label} (Overlay ${slot.overlayChannel}, Input #${slot.inputNumber}): ${visible ? 'activado' : 'ocultado'}.`
+        : `No se pudo enviar ${label}: ${res.detail}`
+    );
+  };
 
   // PIN
   const [pinEnabled, setPinEnabled] = useState<boolean>(() => hasAdminPin());
@@ -252,7 +338,7 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
               { id: 'broadcast', label: 'Jornada y Audio', icon: Activity },
               { id: 'disk', label: 'Archivos PC', icon: HardDrive },
               { id: 'trash', label: `Papelera (${trash.length})`, icon: Undo2 },
-              { id: 'overlays', label: 'Logo Auto', icon: Layers },
+              { id: 'overlays', label: 'Logo y Títulos', icon: Layers },
               { id: 'pin', label: 'PIN Cabina', icon: KeyRound },
               { id: 'activity', label: 'Actividad', icon: History },
             ] as const
@@ -624,6 +710,263 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                 </div>
               </label>
             ))}
+          </div>
+
+          <div className="pt-5 border-t border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">
+                  Títulos automáticos: «Estás viendo» y «A continuación»
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 max-w-2xl">
+                  Usa dos plantillas ya cargadas en vMix. El programa solo las activa en el momento exacto y las oculta automáticamente. Durante cualquier bloque <strong className="text-slate-200">En Vivo</strong> quedan completamente desactivadas (cero órdenes enviadas a vMix).
+                </p>
+              </div>
+              {vmixConfig && (
+                <button
+                  type="button"
+                  disabled={scanningVmixTitles}
+                  onClick={() => void handleScanVmixTitleInputs()}
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${scanningVmixTitles ? 'animate-spin' : ''}`} />
+                  {scanningVmixTitles ? 'Leyendo vMix...' : 'Detectar inputs de vMix'}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {(
+                [
+                  {
+                    key: 'nowPlaying' as const,
+                    title: 'Plantilla 1: Estás viendo',
+                    desc: 'Se activa una vez al comenzar cada programa y se oculta sola.',
+                    timingLabel: 'Mostrar tras iniciar (seg)',
+                    timingValue: titleTemplates.nowPlayingDelaySec,
+                    onTimingChange: (v: number) =>
+                      persistTitleTemplates({
+                        ...titleTemplates,
+                        nowPlayingDelaySec: Math.max(0, Math.min(180, Math.round(v) || 0)),
+                      }),
+                  },
+                  {
+                    key: 'upNext' as const,
+                    title: 'Plantilla 2: A continuación',
+                    desc: 'Se activa una vez antes de terminar el programa anunciando el siguiente.',
+                    timingLabel: 'Anticipación antes de terminar (seg)',
+                    timingValue: titleTemplates.upNextLeadSec,
+                    onTimingChange: (v: number) =>
+                      persistTitleTemplates({
+                        ...titleTemplates,
+                        upNextLeadSec: Math.max(10, Math.min(300, Math.round(v) || 10)),
+                      }),
+                  },
+                ]
+              ).map((meta) => {
+                const slot = titleTemplates[meta.key];
+                const selectedInputObj = vmixDetectedInputs.find(
+                  (inp) => inp.number === slot.inputNumber
+                );
+                const textFields = selectedInputObj?.textFields || [];
+                return (
+                  <div
+                    key={meta.key}
+                    className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-white">{meta.title}</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">{meta.desc}</div>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={slot.enabled}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, { enabled: e.target.checked })
+                          }
+                          className="accent-amber-500 w-4 h-4"
+                        />
+                        Activo
+                      </label>
+                    </div>
+
+                    {vmixDetectedInputs.length > 0 && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">
+                          Elegir input cargado en vMix
+                        </label>
+                        <select
+                          value={slot.inputNumber}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, {
+                              inputNumber: Number(e.target.value) || slot.inputNumber,
+                            })
+                          }
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        >
+                          {vmixDetectedInputs.map((inp) => (
+                            <option key={`${meta.key}_${inp.number}`} value={inp.number}>
+                              #{inp.number} — {inp.title} ({inp.type})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">Input #</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={200}
+                          value={slot.inputNumber}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, {
+                              inputNumber: Math.max(1, Math.min(200, Number(e.target.value) || 1)),
+                            })
+                          }
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">Overlay Ch.</label>
+                        <select
+                          value={slot.overlayChannel}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, {
+                              overlayChannel: Number(e.target.value) || 2,
+                            })
+                          }
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        >
+                          {[1, 2, 3, 4, 5, 6, 7, 8].map((ch) => (
+                            <option key={ch} value={ch}>
+                              Ch {ch}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">Duración (s)</label>
+                        <input
+                          type="number"
+                          min={3}
+                          max={60}
+                          value={slot.durationSec}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, {
+                              durationSec: Math.max(3, Math.min(60, Number(e.target.value) || 12)),
+                            })
+                          }
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-400 block">
+                        {meta.timingLabel}
+                      </label>
+                      <input
+                        type="number"
+                        min={meta.key === 'nowPlaying' ? 0 : 10}
+                        max={meta.key === 'nowPlaying' ? 180 : 300}
+                        value={meta.timingValue}
+                        onChange={(e) => meta.onTimingChange(Number(e.target.value))}
+                        className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">
+                          Campo título (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          list={`fields_${meta.key}`}
+                          value={slot.titleField}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, { titleField: e.target.value })
+                          }
+                          placeholder="Vacío = solo activar"
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">
+                          Campo subtítulo / hora (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          list={`fields_${meta.key}`}
+                          value={slot.subtitleField}
+                          onChange={(e) =>
+                            updateTitleSlot(meta.key, { subtitleField: e.target.value })
+                          }
+                          placeholder="Vacío = solo activar"
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white placeholder:text-slate-500"
+                        />
+                      </div>
+                      {textFields.length > 0 && (
+                        <datalist id={`fields_${meta.key}`}>
+                          {textFields.map((f) => (
+                            <option key={f.name} value={f.name} />
+                          ))}
+                        </datalist>
+                      )}
+                    </div>
+
+                    {vmixConfig && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleTestTitleSlot(meta.key, true)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold"
+                        >
+                          Probar IN
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTestTitleSlot(meta.key, false)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium"
+                        >
+                          Ocultar OUT
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={titleTemplates.hideOnAds}
+                  onChange={(e) =>
+                    persistTitleTemplates({ ...titleTemplates, hideOnAds: e.target.checked })
+                  }
+                  className="accent-amber-500"
+                />
+                Ocultar y no activar durante publicidad
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={titleTemplates.hideOnBumpers}
+                  onChange={(e) =>
+                    persistTitleTemplates({ ...titleTemplates, hideOnBumpers: e.target.checked })
+                  }
+                  className="accent-amber-500"
+                />
+                Ocultar y no activar en cortos / rellenos
+              </label>
+            </div>
           </div>
         </section>
       )}

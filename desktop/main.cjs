@@ -200,6 +200,133 @@ let staticServer = null;
 let bridgeServer = null;
 let mainWindow = null;
 let powerSaveId = null;
+let latestShutdownState = null;
+let isClosingAfterCleanup = false;
+
+async function sendDirectVmixCmd(host, port, params, timeoutMs = 1200) {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => qs.set(k, String(v)));
+  const url = `http://${host}:${port}/api/?${qs.toString()}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  return res.ok;
+}
+
+async function performVmixShutdownCleanup(state) {
+  if (!state || typeof state !== 'object') return;
+  const host = String(state.host || '').trim();
+  const port = Number(state.port || 8088);
+  const connectionMode = String(state.connectionMode || 'simulator');
+  if (connectionMode === 'simulator' || !isValidTargetHost(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return;
+  }
+
+  // 1. Hide logo & both title overlay channels (1..8 deduplicated)
+  const overlayChannels = Array.from(
+    new Set(
+      (Array.isArray(state.overlayChannels) ? state.overlayChannels : [])
+        .map((c) => Number(c))
+        .filter((c) => Number.isInteger(c) && c >= 1 && c <= 8)
+    )
+  );
+  for (const ch of overlayChannels) {
+    try {
+      await sendDirectVmixCmd(host, port, { Function: `OverlayInput${ch}Out` }, 800);
+    } catch {
+      // Best-effort
+    }
+  }
+
+  // 2. Fetch current vMix XML once so we can stop every Running video/audio/list input cleanly
+  let xmlText = '';
+  try {
+    const res = await fetch(`http://${host}:${port}/api/`, { signal: AbortSignal.timeout(1500) });
+    if (res.ok) xmlText = await res.text();
+  } catch {
+    return; // vMix unreachable or closed — skip remaining calls immediately
+  }
+
+  const managedKeys = Array.from(
+    new Set(
+      (Array.isArray(state.managedKeys) ? state.managedKeys : [])
+        .map((k) => String(k || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const staticVideoRefs = Array.from(
+    new Set(
+      (Array.isArray(state.staticVideoRefs) ? state.staticVideoRefs : [])
+        .map((k) => String(k || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const managedSet = new Set(managedKeys.map((k) => k.toLowerCase()));
+  const adInputNum = Number(state.adInputNumber || 0);
+
+  // Parse <input ...> attributes from XML without needing external DOM libraries
+  const inputTagMatches = xmlText.match(/<input\b[^>]*>/gi) || [];
+  const parsedInputs = inputTagMatches.map((tag) => {
+    const attr = (name) => {
+      const m = tag.match(new RegExp(`\\b${name}="([^"]*)"`, 'i'));
+      return m ? m[1] : '';
+    };
+    return {
+      key: attr('key'),
+      number: Number(attr('number') || 0),
+      type: attr('type'),
+      state: attr('state'),
+    };
+  });
+
+  const keysToPauseAndRewind = new Set();
+  const keysToRemove = new Set(managedKeys);
+
+  for (const inp of parsedInputs) {
+    const typeLower = (inp.type || '').toLowerCase();
+    const isMediaType =
+      typeLower === 'video' ||
+      typeLower === 'videolist' ||
+      typeLower === 'list' ||
+      typeLower === 'audiofile' ||
+      typeLower === 'audio';
+    const isManaged = Boolean(inp.key && managedSet.has(inp.key.toLowerCase()));
+    const targetRef = inp.key || (inp.number > 0 ? String(inp.number) : '');
+    if (!targetRef) continue;
+
+    if (isManaged || (isMediaType && inp.state === 'Running')) {
+      keysToPauseAndRewind.add(targetRef);
+    }
+    if (adInputNum > 0 && inp.number === adInputNum && typeLower.includes('list')) {
+      keysToPauseAndRewind.add(targetRef);
+      try {
+        await sendDirectVmixCmd(host, port, { Function: 'ListRemoveAll', Input: targetRef }, 800);
+      } catch {
+        // Best-effort
+      }
+    }
+  }
+
+  for (const ref of staticVideoRefs) {
+    keysToPauseAndRewind.add(ref);
+  }
+
+  for (const key of keysToPauseAndRewind) {
+    try {
+      await sendDirectVmixCmd(host, port, { Function: 'Pause', Input: key }, 800);
+      await sendDirectVmixCmd(host, port, { Function: 'SetPosition', Input: key, Value: 0 }, 800);
+    } catch {
+      // Best-effort
+    }
+  }
+
+  // Remove dynamically added video/ad/preload inputs so no CanalFlow videos remain in vMix
+  for (const key of keysToRemove) {
+    try {
+      await sendDirectVmixCmd(host, port, { Function: 'RemoveInput', Input: key }, 800);
+    } catch {
+      // Best-effort
+    }
+  }
+}
 
 function buildLocalPreviewUrl(filePath) {
   return `http://127.0.0.1:${STATIC_PORT}/__local_media?path=${encodeURIComponent(filePath)}`;
@@ -851,6 +978,14 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.on('canalflow:sync-shutdown-state', (_event, payload) => {
+    if (payload && typeof payload === 'object') {
+      latestShutdownState = payload;
+    } else {
+      latestShutdownState = null;
+    }
+  });
+
   ipcMain.on('canalflow:append-asrun-log', (_event, entry) => {
     try {
       if (!entry || typeof entry !== 'object') return;
@@ -978,6 +1113,64 @@ async function createWindow() {
   });
 
   await mainWindow.loadURL(`http://127.0.0.1:${port}`);
+
+  mainWindow.on('close', (event) => {
+    if (isClosingAfterCleanup) return;
+    isClosingAfterCleanup = true;
+    event.preventDefault();
+
+    const finishClose = () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.destroy();
+      }
+    };
+
+    const run = async () => {
+      // Finalize persisted playout state so next startup opens clean (not stuck ON AIR)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          await mainWindow.webContents.executeJavaScript(
+            `try {
+              var k = 'canalflow_playout_live_v2';
+              var raw = localStorage.getItem(k);
+              if (raw) {
+                var s = JSON.parse(raw);
+                s.isRunning = false;
+                s.elapsedSec = 0;
+                s.anchorElapsedSec = 0;
+                s.anchorTimestampMs = Date.now();
+                s.overlayActive = false;
+                s.interruptedProgram = null;
+                s.emergencyActive = false;
+                s.preloadedBlockId = null;
+                s.preloadedAdBreakId = null;
+                s.pendingFixedBlock = null;
+                s.qcAlert = null;
+                localStorage.setItem(k, JSON.stringify(s));
+              }
+            } catch (e) {}`
+          );
+        } catch {
+          // Ignore if renderer already exited
+        }
+      }
+      if (latestShutdownState) {
+        writeWatchdogLog('Window close -> running vMix cleanup');
+        await performVmixShutdownCleanup(latestShutdownState);
+      }
+    };
+
+    // Hard 4.5s cap so closing the app never hangs even if vMix is unresponsive
+    const safetyTimer = setTimeout(finishClose, 4500);
+    void run()
+      .catch((err) => {
+        writeWatchdogLog(`SHUTDOWN CLEANUP ERROR: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        clearTimeout(safetyTimer);
+        finishClose();
+      });
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;

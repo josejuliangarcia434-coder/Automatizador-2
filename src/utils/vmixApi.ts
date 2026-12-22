@@ -518,7 +518,19 @@ export async function transitionAndEnsureOnAir(
     await runCmd('AudioOn', { Input: confirmedInput });
   }
 
-  if (matched.state !== 'Running') {
+  // If entering mid-video (startAtSec > 0), freshly loaded vMix inputs often ignore the first SetPosition.
+  // Re-check actual positionMs and re-seek once so the video truly starts at the exact minute/second.
+  if (startAtSec > 0) {
+    const targetMs = Math.floor(startAtSec * 1000);
+    const maxAllowedMs = matched.durationMs > 2000 ? matched.durationMs - 1000 : targetMs;
+    const desiredMs = Math.min(targetMs, Math.max(0, maxAllowedMs));
+    if (desiredMs >= 2000 && Math.abs((matched.positionMs || 0) - desiredMs) > 3500) {
+      await runCmd('SetPosition', { Input: confirmedInput, Value: desiredMs });
+      await runCmd('Play', { Input: confirmedInput });
+    } else if (matched.state !== 'Running') {
+      await runCmd('Play', { Input: confirmedInput });
+    }
+  } else if (matched.state !== 'Running') {
     await runCmd('Play', { Input: confirmedInput });
   }
 

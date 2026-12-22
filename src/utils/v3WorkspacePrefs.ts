@@ -54,9 +54,28 @@ export interface AudioCategoryPresets {
   live: number;
 }
 
+export interface VmixTitleSlotConfig {
+  enabled: boolean;
+  inputNumber: number;
+  overlayChannel: number;
+  titleField: string;
+  subtitleField: string;
+  durationSec: number;
+}
+
+export interface VmixTitleTemplatesConfig {
+  nowPlaying: VmixTitleSlotConfig;
+  upNext: VmixTitleSlotConfig;
+  nowPlayingDelaySec: number;
+  upNextLeadSec: number;
+  hideOnAds: boolean;
+  hideOnBumpers: boolean;
+}
+
 export interface V3SettingsState {
   mediaTrims: Record<string, MediaTrimPoints>;
   overlayRules: OverlayAutoRules;
+  titleTemplates: VmixTitleTemplatesConfig;
   broadcastDayStartHour: number;
   audioCategoryPresets: AudioCategoryPresets;
   adminPinHash: string | null;
@@ -87,9 +106,73 @@ export const DEFAULT_AUDIO_CATEGORY_PRESETS: AudioCategoryPresets = {
   live: 100,
 };
 
+export const DEFAULT_TITLE_TEMPLATES_CONFIG: VmixTitleTemplatesConfig = {
+  nowPlaying: {
+    enabled: false,
+    inputNumber: 2,
+    overlayChannel: 2,
+    titleField: '',
+    subtitleField: '',
+    durationSec: 12,
+  },
+  upNext: {
+    enabled: false,
+    inputNumber: 3,
+    overlayChannel: 3,
+    titleField: '',
+    subtitleField: '',
+    durationSec: 12,
+  },
+  nowPlayingDelaySec: 5,
+  upNextLeadSec: 45,
+  hideOnAds: true,
+  hideOnBumpers: true,
+};
+
+function sanitizeTitleSlot(
+  raw: Partial<VmixTitleSlotConfig> | undefined,
+  fallback: VmixTitleSlotConfig
+): VmixTitleSlotConfig {
+  const inp = Number(raw?.inputNumber);
+  const ch = Number(raw?.overlayChannel);
+  const dur = Number(raw?.durationSec);
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : fallback.enabled,
+    inputNumber: Number.isFinite(inp) ? Math.max(1, Math.min(200, Math.round(inp))) : fallback.inputNumber,
+    overlayChannel: Number.isFinite(ch) ? Math.max(1, Math.min(8, Math.round(ch))) : fallback.overlayChannel,
+    titleField: typeof raw?.titleField === 'string' ? raw.titleField.trim().slice(0, 80) : fallback.titleField,
+    subtitleField:
+      typeof raw?.subtitleField === 'string' ? raw.subtitleField.trim().slice(0, 80) : fallback.subtitleField,
+    durationSec: Number.isFinite(dur) ? Math.max(3, Math.min(60, Math.round(dur))) : fallback.durationSec,
+  };
+}
+
+function sanitizeTitleTemplates(
+  raw: Partial<VmixTitleTemplatesConfig> | undefined
+): VmixTitleTemplatesConfig {
+  const delay = Number(raw?.nowPlayingDelaySec);
+  const lead = Number(raw?.upNextLeadSec);
+  return {
+    nowPlaying: sanitizeTitleSlot(raw?.nowPlaying, DEFAULT_TITLE_TEMPLATES_CONFIG.nowPlaying),
+    upNext: sanitizeTitleSlot(raw?.upNext, DEFAULT_TITLE_TEMPLATES_CONFIG.upNext),
+    nowPlayingDelaySec: Number.isFinite(delay)
+      ? Math.max(0, Math.min(180, Math.round(delay)))
+      : DEFAULT_TITLE_TEMPLATES_CONFIG.nowPlayingDelaySec,
+    upNextLeadSec: Number.isFinite(lead)
+      ? Math.max(10, Math.min(300, Math.round(lead)))
+      : DEFAULT_TITLE_TEMPLATES_CONFIG.upNextLeadSec,
+    hideOnAds: typeof raw?.hideOnAds === 'boolean' ? raw.hideOnAds : DEFAULT_TITLE_TEMPLATES_CONFIG.hideOnAds,
+    hideOnBumpers:
+      typeof raw?.hideOnBumpers === 'boolean'
+        ? raw.hideOnBumpers
+        : DEFAULT_TITLE_TEMPLATES_CONFIG.hideOnBumpers,
+  };
+}
+
 export const DEFAULT_V3_SETTINGS: V3SettingsState = {
   mediaTrims: {},
   overlayRules: { ...DEFAULT_OVERLAY_AUTO_RULES },
+  titleTemplates: sanitizeTitleTemplates(undefined),
   broadcastDayStartHour: 5,
   audioCategoryPresets: { ...DEFAULT_AUDIO_CATEGORY_PRESETS },
   adminPinHash: null,
@@ -141,6 +224,7 @@ export function loadV3Settings(): V3SettingsState {
           hideOnBumpers:
             typeof rawRules.hideOnBumpers === 'boolean' ? rawRules.hideOnBumpers : true,
         },
+        titleTemplates: sanitizeTitleTemplates(p.titleTemplates),
         broadcastDayStartHour: Number.isFinite(rawStartHour)
           ? Math.max(0, Math.min(8, Math.round(rawStartHour)))
           : 5,
@@ -166,6 +250,7 @@ export function loadV3Settings(): V3SettingsState {
   return {
     ...DEFAULT_V3_SETTINGS,
     overlayRules: { ...DEFAULT_OVERLAY_AUTO_RULES },
+    titleTemplates: sanitizeTitleTemplates(undefined),
     audioCategoryPresets: { ...DEFAULT_AUDIO_CATEGORY_PRESETS },
     mediaTrims: {},
   };
@@ -272,6 +357,16 @@ export function updateOverlayRules(patch: Partial<OverlayAutoRules>): V3Settings
       ...cur.overlayRules,
       ...patch,
     },
+  });
+}
+
+export function updateTitleTemplatesConfig(
+  next: VmixTitleTemplatesConfig
+): V3SettingsState {
+  const cur = loadV3Settings();
+  return saveV3Settings({
+    ...cur,
+    titleTemplates: sanitizeTitleTemplates(next),
   });
 }
 

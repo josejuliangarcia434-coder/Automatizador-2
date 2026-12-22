@@ -30,6 +30,7 @@ import {
   sendVmixCommand,
   setVmixInputVolume,
   setVmixOverlayState,
+  setVmixTitleText,
   transitionAndEnsureOnAir,
   triggerEmergencyInput,
   VmixStatusResponse,
@@ -40,6 +41,7 @@ import {
   getBlockTrim,
   getCategoryVolumePreset,
   loadV3Settings,
+  VmixTitleSlotConfig,
 } from '../utils/v3WorkspacePrefs';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
@@ -312,6 +314,10 @@ export function usePlayoutEngine({
   const pollInFlightRef = useRef(false);
   const pollBackoffSkipRef = useRef(0);
   const prevVmixConnectedRef = useRef<boolean>(vmixConfig.connectionMode === 'simulator');
+  const nowPlayingShownForBlockIdRef = useRef<string | null>(null);
+  const upNextShownForBlockIdRef = useRef<string | null>(null);
+  const titleHideTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const activeTitleChannelsRef = useRef<Set<number>>(new Set());
   const [autoStartWaiting, setAutoStartWaiting] = useState(false);
   const vmixStatusRef = useRef(vmixStatus);
   vmixStatusRef.current = vmixStatus;
@@ -518,6 +524,19 @@ export function usePlayoutEngine({
 
     const timer = setInterval(() => {
       if (pollInFlightRef.current) return;
+
+      // LIVE SILENCE: stop ALL polling/HTTP traffic to vMix while a Live block is on air
+      const liveGuardPlayout = playoutRef.current;
+      const liveGuardBlock = currentBlockRef.current;
+      if (
+        liveGuardPlayout.isRunning &&
+        !liveGuardPlayout.interruptedProgram &&
+        !liveGuardPlayout.emergencyActive &&
+        liveGuardBlock?.sourceType === 'live'
+      ) {
+        return;
+      }
+
       if (pollBackoffSkipRef.current > 0) {
         pollBackoffSkipRef.current -= 1;
         return;
@@ -740,8 +759,129 @@ export function usePlayoutEngine({
     [appendAsRun, appendLog, playout.overlayActive, vmixConfig]
   );
 
+  const clearAllTitleOverlays = useCallback(
+    async (sendOut = true) => {
+      titleHideTimersRef.current.forEach((t) => clearTimeout(t));
+      titleHideTimersRef.current.clear();
+      const channels = Array.from(activeTitleChannelsRef.current);
+      activeTitleChannelsRef.current.clear();
+      if (!sendOut || channels.length === 0) return;
+      for (const ch of channels) {
+        const res = await setVmixOverlayState(vmixConfigRef.current, false, ch);
+        appendLog(`OverlayInput${ch}Out`, { Motivo: 'Limpiar título' }, res.ok, res.detail);
+      }
+    },
+    [appendLog]
+  );
+
+  const showTitleTemplate = useCallback(
+    async (
+      slotKey: 'nowPlaying' | 'upNext',
+      slot: VmixTitleSlotConfig,
+      headline: string,
+      subtitle: string,
+      visibleDurationSec: number
+    ) => {
+      const cfg = vmixConfigRef.current;
+      const ch = Math.max(1, Math.min(8, slot.overlayChannel || 2));
+      const inp = Math.max(1, Math.min(200, slot.inputNumber || 2));
+      const label = slotKey === 'nowPlaying' ? 'Estás viendo' : 'A continuación';
+
+      if (slot.titleField.trim()) {
+        const tRes = await setVmixTitleText(cfg, inp, slot.titleField, headline);
+        appendLog('SetText (Título)', { Input: inp, Field: slot.titleField }, tRes.ok, tRes.detail);
+      }
+      if (slot.subtitleField.trim()) {
+        const sRes = await setVmixTitleText(cfg, inp, slot.subtitleField, subtitle);
+        appendLog('SetText (Subtítulo)', { Input: inp, Field: slot.subtitleField }, sRes.ok, sRes.detail);
+      }
+
+      const inRes = await setVmixOverlayState(cfg, true, ch, inp);
+      appendLog(
+        `OverlayInput${ch}In`,
+        { Input: inp, Titulo: `${label}: ${headline}` },
+        inRes.ok,
+        inRes.detail
+      );
+
+      activeTitleChannelsRef.current.add(ch);
+      const prevTimer = titleHideTimersRef.current.get(ch);
+      if (prevTimer) clearTimeout(prevTimer);
+      const hideMs = Math.max(1000, Math.round(visibleDurationSec * 1000));
+      const timer = setTimeout(() => {
+        titleHideTimersRef.current.delete(ch);
+        activeTitleChannelsRef.current.delete(ch);
+        void setVmixOverlayState(vmixConfigRef.current, false, ch).then((outRes) => {
+          appendLog(`OverlayInput${ch}Out`, { Titulo: label }, outRes.ok, outRes.detail);
+        });
+      }, hideMs);
+      titleHideTimersRef.current.set(ch, timer);
+    },
+    [appendLog]
+  );
+
+  // Sync compact shutdown snapshot to Electron main so closing with X cleans vMix immediately
+  const pushShutdownSnapshot = useCallback(() => {
+    const desktop = (
+      window as unknown as {
+        canalflowDesktop?: {
+          syncShutdownState?: (payload: Record<string, unknown>) => void;
+        };
+      }
+    ).canalflowDesktop;
+    if (!desktop?.syncShutdownState) return;
+    const v3Now = loadV3Settings();
+    const tt = v3Now.titleTemplates;
+    const overlayChannels = Array.from(
+      new Set([
+        vmixConfigRef.current.overlayChannel || 1,
+        tt.nowPlaying.overlayChannel,
+        tt.upNext.overlayChannel,
+      ])
+    ).filter((c) => c >= 1 && c <= 8);
+    const managedKeys = [
+      activeManagedKeyRef.current,
+      activeAdManagedKeyRef.current,
+      preloadedBlockRef.current?.isManaged ? preloadedBlockRef.current.key : null,
+    ].filter((k): k is string => Boolean(k));
+    const curBlk = currentBlockRef.current;
+    const staticVideoRefs =
+      curBlk && curBlk.sourceType !== 'live' && curBlk.vmixInputName && !activeManagedKeyRef.current
+        ? [curBlk.vmixInputName]
+        : [];
+    desktop.syncShutdownState({
+      host: vmixConfigRef.current.host,
+      port: vmixConfigRef.current.port,
+      connectionMode: vmixConfigRef.current.connectionMode,
+      adInputNumber: vmixConfigRef.current.adInputNumber || 4,
+      overlayChannels,
+      managedKeys,
+      staticVideoRefs,
+    });
+  }, []);
+
+  useEffect(() => {
+    pushShutdownSnapshot();
+  }, [
+    currentBlock,
+    playout.interruptedProgram,
+    playout.isRunning,
+    playout.overlayActive,
+    playout.preloadedBlockId,
+    pushShutdownSnapshot,
+    vmixConfig,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      titleHideTimersRef.current.forEach((t) => clearTimeout(t));
+      titleHideTimersRef.current.clear();
+    };
+  }, []);
+
   const triggerEmergencySlate = useCallback(
     async (reason = 'Activación manual de cortinilla de emergencia') => {
+      await clearAllTitleOverlays(true);
       // Clean up any orphaned dynamic ad or preloaded Preview input
       const orphanAdKey = activeAdManagedKeyRef.current;
       activeAdManagedKeyRef.current = null;
@@ -796,6 +936,9 @@ export function usePlayoutEngine({
       stoppedOffAirRef.current = false;
       eofTriggeredBlockRef.current = null;
       preloadAttemptedBlockIdRef.current = null;
+      nowPlayingShownForBlockIdRef.current = null;
+      upNextShownForBlockIdRef.current = null;
+      await clearAllTitleOverlays(true);
       const previousManagedKey = activeManagedKeyRef.current;
       const orphanAdKey = activeAdManagedKeyRef.current;
       activeAdManagedKeyRef.current = null;
@@ -893,13 +1036,17 @@ export function usePlayoutEngine({
         onCommand: appendLog,
       });
 
-      // Apply target audio volume (block override -> category preset -> booth default)
+      // Apply target audio volume (for LIVE feeds, only send SetVolume if operator explicitly overrode it)
       const catVol = getCategoryVolumePreset(block.sourceType, block.category, v3);
       const targetVol =
         typeof block.audioVolume === 'number'
           ? block.audioVolume
           : Math.min(catVol, isLive ? prefs.liveAudioVolume : prefs.defaultAudioVolume);
-      if (targetVol < 100 || typeof block.audioVolume === 'number') {
+      if (isLive) {
+        if (typeof block.audioVolume === 'number') {
+          void setVmixInputVolume(vmixConfig, inputTarget, targetVol);
+        }
+      } else if (targetVol < 100 || typeof block.audioVolume === 'number') {
         void setVmixInputVolume(vmixConfig, inputTarget, targetVol);
       }
 
@@ -933,7 +1080,14 @@ export function usePlayoutEngine({
           ? !v3.overlayRules.hideOnBumpers
           : v3.overlayRules.showOnPrograms);
       if (vmixConfig.enableOverlays) {
-        await setVmixOverlayState(vmixConfig, shouldShowOverlay);
+        if (isLive) {
+          // On Live entry, only turn logo OFF if configured to hide on live; never send unnecessary ON commands
+          if (v3.overlayRules.hideOnLive) {
+            await setVmixOverlayState(vmixConfig, false);
+          }
+        } else {
+          await setVmixOverlayState(vmixConfig, shouldShowOverlay);
+        }
       }
 
       if (overrideDateKey) {
@@ -995,7 +1149,7 @@ export function usePlayoutEngine({
           : 'Envío manual Al Aire',
       });
     },
-    [appendAsRun, appendLog, triggerEmergencySlate, vmixConfig]
+    [appendAsRun, appendLog, clearAllTitleOverlays, triggerEmergencySlate, vmixConfig]
   );
 
   const takeBlockOnAirRef = useRef<typeof takeBlockOnAir | null>(null);
@@ -1382,6 +1536,7 @@ export function usePlayoutEngine({
           void setVmixInputVolume(vmixConfig, adTargetInput, adVol);
         }
 
+        await clearAllTitleOverlays(true);
         if (vmixConfig.enableOverlays && v3Ads.overlayRules.hideOnAds) {
           await setVmixOverlayState(vmixConfig, false);
         }
@@ -1695,10 +1850,8 @@ export function usePlayoutEngine({
         scheduleDays,
         loadV3Settings().broadcastDayStartHour
       );
-      if (
-        fresh.block &&
-        (!currentBlock || currentBlock.id !== fresh.block.id || playout.dateKey !== fresh.dateKey)
-      ) {
+      if (fresh.block) {
+        // Always jump into vMix at the exact current wall-clock block & minute/second (never restart at 0:00)
         await syncToWallClockNow();
         return;
       }
@@ -1742,7 +1895,8 @@ export function usePlayoutEngine({
     const fallbackTarget =
       progKey || currentBlock?.liveInputRef || currentBlock?.vmixInputName || '';
 
-    // Hide overlay channel when stopping broadcast off air
+    // Hide logo + both title overlays when stopping broadcast off air
+    await clearAllTitleOverlays(true);
     if (playout.overlayActive) {
       await setVmixOverlayState(vmixConfig, false);
     }
@@ -1794,6 +1948,7 @@ export function usePlayoutEngine({
     }));
   }, [
     appendLog,
+    clearAllTitleOverlays,
     currentBlock,
     dispatchVmix,
     playout.interruptedProgram,
@@ -2197,7 +2352,7 @@ export function usePlayoutEngine({
         }
       }
 
-      // Preload upcoming file block into vMix Preview ONCE (never retry-loop on failure!)
+      // Preload upcoming file block into vMix Preview ONCE (NEVER during Live broadcast!)
       const activeTrim =
         activeBlk.sourceType !== 'live'
           ? getBlockTrim(activeBlk)
@@ -2208,7 +2363,63 @@ export function usePlayoutEngine({
       );
       const preloadLeadSec = Math.max(5, Math.min(60, vmixConfig.preloadLeadSec ?? 12));
       const remainingBlockSec = effectiveBlockEndSec - nextElapsed;
+      const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
+      const following = workingDay.blocks[curIdx + 1];
+
+      // Automatic Lower-Third Titles ("Estás viendo" & "A continuación") — NEVER during Live, Ads or Bumpers
+      if (activeBlk.sourceType !== 'live' && !prev.emergencyActive) {
+        const v3Titles = loadV3Settings().titleTemplates;
+        const blockedByCategory =
+          (activeBlk.category === 'ad' && v3Titles.hideOnAds) ||
+          (activeBlk.category === 'bumper' && v3Titles.hideOnBumpers);
+
+        if (!blockedByCategory) {
+          // 1. "Estás viendo" once near entry (skip if close to the end where "A continuación" belongs)
+          if (
+            v3Titles.nowPlaying.enabled &&
+            nowPlayingShownForBlockIdRef.current !== activeBlk.id &&
+            nextElapsed >= v3Titles.nowPlayingDelaySec &&
+            remainingBlockSec >
+              (v3Titles.upNext.enabled && following ? v3Titles.upNextLeadSec : 0) +
+                v3Titles.nowPlaying.durationSec +
+                4
+          ) {
+            nowPlayingShownForBlockIdRef.current = activeBlk.id;
+            void showTitleTemplate(
+              'nowPlaying',
+              v3Titles.nowPlaying,
+              activeBlk.title,
+              activeBlk.subtitle || '',
+              v3Titles.nowPlaying.durationSec
+            );
+          }
+
+          // 2. "A continuación" once before the end of the program when there is a following block
+          if (
+            v3Titles.upNext.enabled &&
+            following &&
+            upNextShownForBlockIdRef.current !== activeBlk.id &&
+            remainingBlockSec <= v3Titles.upNextLeadSec &&
+            remainingBlockSec > 2
+          ) {
+            upNextShownForBlockIdRef.current = activeBlk.id;
+            const safeDur = Math.max(
+              2,
+              Math.min(v3Titles.upNext.durationSec, remainingBlockSec - 1)
+            );
+            void showTitleTemplate(
+              'upNext',
+              v3Titles.upNext,
+              following.title,
+              following.startTime.slice(0, 5),
+              safeDur
+            );
+          }
+        }
+      }
+
       if (
+        activeBlk.sourceType !== 'live' &&
         vmixConfig.enablePreloadPreview !== false &&
         vmixStatusRef.current.connected &&
         prev.autoFollow &&
@@ -2216,8 +2427,6 @@ export function usePlayoutEngine({
         remainingBlockSec > 1 &&
         !preloadLockRef.current
       ) {
-        const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
-        const following = workingDay.blocks[curIdx + 1];
         if (
           following &&
           following.sourceType !== 'live' &&
@@ -2249,10 +2458,13 @@ export function usePlayoutEngine({
         }
       }
 
-      // Check end of current block (respect In/Out trim and manual return mode on live feeds)
+      // Check end of current block (respect In/Out trim, Live manual return mode, and Live Hold)
       const shouldEndBlock =
         nextElapsed >= effectiveBlockEndSec &&
-        !(activeBlk.sourceType === 'live' && activeBlk.liveReturnMode === 'manual');
+        !(
+          activeBlk.sourceType === 'live' &&
+          (activeBlk.liveReturnMode === 'manual' || prev.liveHoldActive)
+        );
 
       if (shouldEndBlock) {
         if (activeBlk.sourceType === 'series_episode' && activeBlk.seriesId) {
@@ -2320,6 +2532,7 @@ export function usePlayoutEngine({
     resumeInterruptedProgram,
     scheduleDays,
     seriesList,
+    showTitleTemplate,
     takeBlockOnAir,
     triggerAdBreak,
     vmixConfig,

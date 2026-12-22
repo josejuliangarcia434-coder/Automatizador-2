@@ -859,6 +859,7 @@ function BroadcastWorkspace() {
             <SystemHubView
               mediaItems={store.mediaItems}
               seriesList={store.seriesList}
+              vmixConfig={store.vmixConfig}
               onRestoreTrashEntry={handleRestoreTrashEntry}
               onRelinkMediaPath={handleRelinkMediaPath}
               onRelinkSeriesEpisodePath={handleRelinkSeriesEpisodePath}
