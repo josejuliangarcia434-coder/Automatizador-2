@@ -85,7 +85,8 @@ export interface TemplateSlot {
   endTime?: string; // HH:MM for playlists
   type: TemplateSlotType;
   isFixedTime: boolean;
-  refId: string; // mediaId, seriesId, or playlistId
+  refId: string; // mediaId, seriesId, or playlistId ('' = unassigned guide slot)
+  guideLabel?: string; // Human-readable guide label when refId is empty or replaced
   adPodId: string;
   adBreakIntervalMin: number; // 0 = none, e.g. 15 = insert ad pod every 15m
   spotsPerBreak?: number; // 0/undefined = all spots in pod

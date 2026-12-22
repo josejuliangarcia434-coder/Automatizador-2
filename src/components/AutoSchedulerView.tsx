@@ -263,8 +263,9 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [dropTargetSlotId, setDropTargetSlotId] = useState<string | null>(null);
   const [isTplTableDropOver, setIsTplTableDropOver] = useState(false);
 
-  // 1-tap quick replace video/content state inside templates
+  // 1-tap quick assign / replace across Media, Series, and Playlists modules
   const [replacingSlotId, setReplacingSlotId] = useState<string | null>(null);
+  const [replaceTab, setReplaceTab] = useState<'media' | 'series' | 'playlists'>('media');
   const [replaceSearch, setReplaceSearch] = useState('');
   const [replaceCatFilter, setReplaceCatFilter] = useState<string>('all');
   const [replaceNotice, setReplaceNotice] = useState<string | null>(null);
@@ -971,6 +972,10 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         ? [...new Set(slotDaysOfWeek)].sort((a, b) => a - b)
         : undefined;
 
+    const existingSlot = editingSlotId
+      ? selectedTpl.slots.find((s) => s.id === editingSlotId)
+      : undefined;
+
     const payload: TemplateSlot = {
       id: editingSlotId || generateId('sl'),
       startTime: slotStart,
@@ -978,6 +983,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       type: slotType,
       isFixedTime: slotFixed,
       refId: slotRefId,
+      ...(existingSlot?.guideLabel ? { guideLabel: existingSlot.guideLabel } : {}),
       adPodId: effectivePodId,
       adBreakIntervalMin: effectiveInterval,
       ...(effectiveSpots ? { spotsPerBreak: effectiveSpots } : {}),
@@ -1094,7 +1100,14 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     }
     setReplacingSlotId(slot.id);
     setReplaceSearch('');
-    if (slot.type === 'fixed_media') {
+    const initialTab: 'media' | 'series' | 'playlists' =
+      slot.type === 'series'
+        ? 'series'
+        : slot.type === 'playlist' || slot.type === 'playlist_rotate'
+        ? 'playlists'
+        : 'media';
+    setReplaceTab(initialTab);
+    if (slot.type === 'fixed_media' && slot.refId) {
       const cur = mediaItems.find((m) => m.id === slot.refId);
       setReplaceCatFilter(cur ? getItemCategoryLabel(cur) : 'all');
     } else {
@@ -1102,17 +1115,30 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     }
   };
 
-  const handleQuickReplaceSlot = async (slot: TemplateSlot, newRefId: string, newLabel: string) => {
-    if (!selectedTpl || newRefId === slot.refId) {
+  const handleQuickReplaceSlot = async (
+    slot: TemplateSlot,
+    newType: TemplateSlotType,
+    newRefId: string,
+    newLabel: string
+  ) => {
+    if (!selectedTpl) {
+      setReplacingSlotId(null);
+      return;
+    }
+    if (newType === slot.type && newRefId === slot.refId) {
       setReplacingSlotId(null);
       return;
     }
     const updatedSlots = selectedTpl.slots.map((s) =>
-      s.id === slot.id ? { ...s, refId: newRefId } : s
+      s.id === slot.id ? { ...s, type: newType, refId: newRefId } : s
     );
     await onSaveTemplate({ ...selectedTpl, slots: updatedSlots }, false);
     setReplacingSlotId(null);
-    setReplaceNotice(`Franja ${slot.startTime} reemplazada por "${newLabel}".`);
+    setReplaceNotice(
+      slot.refId
+        ? `Franja ${slot.startTime} reemplazada por "${newLabel}".`
+        : `Franja ${slot.startTime} asignada a "${newLabel}".`
+    );
     window.setTimeout(() => setReplaceNotice(null), 4000);
   };
 
@@ -1335,13 +1361,16 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   };
 
   const resolveRefName = (slot: TemplateSlot): string => {
+    if (!slot.refId) {
+      return slot.guideLabel || 'Por asignar';
+    }
     if (slot.type === 'fixed_media') {
-      return mediaItems.find((m) => m.id === slot.refId)?.title || 'Media eliminado';
+      return mediaItems.find((m) => m.id === slot.refId)?.title || slot.guideLabel || 'Media eliminado';
     }
     if (slot.type === 'series') {
-      return seriesList.find((s) => s.id === slot.refId)?.title || 'Serie eliminada';
+      return seriesList.find((s) => s.id === slot.refId)?.title || slot.guideLabel || 'Serie eliminada';
     }
-    return playlists.find((p) => p.id === slot.refId)?.name || 'Playlist eliminada';
+    return playlists.find((p) => p.id === slot.refId)?.name || slot.guideLabel || 'Playlist eliminada';
   };
 
   const renderRolePicker = (
@@ -1442,10 +1471,10 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         <div className="bg-[#0C111B] border border-emerald-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5 max-w-2xl">
             <div className="text-xs font-semibold text-emerald-200">
-              Cargar 1 sola plantilla regular (05:45–23:50) con Gozo/Dolor/Gloria/Luminosos por día
+              Cargar guía completa (05:45–23:50) con Gozo/Dolor/Gloria/Luminosos por día
             </div>
             <div className="text-[11px] text-slate-400">
-              Usa tus archivos y carpetas actuales sin duplicar nada. Si algún programa no existe aún, elige si dejarlo vacío para asignarlo tú o crear marcadores de ejemplo.
+              Conserva <strong className="text-slate-200">todos los horarios</strong> como guía visual sin crear carpetas ni archivos falsos. Vincula lo que ya tengas y deja el resto marcado como <strong className="text-amber-300">Por asignar</strong> para jalarlo desde Media, Series o Playlists con 1 clic.
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1465,12 +1494,12 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                       setSelectedTplId(res.templateId);
                       setSmartFeedback({
                         type: res.unmatchedLabels.length > 0 ? 'warn' : 'ok',
-                        text: `Plantilla única cargada sin crear carpetas ni archivos nuevos: ${res.matchedCount} horarios vinculados a tu biblioteca${res.generatedDays > 0 ? ` · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}` : ''}${res.unmatchedLabels.length > 0 ? ` · Sin coincidencia (asígnalos desde tu catálogo): ${res.unmatchedLabels.slice(0, 6).join(', ')}${res.unmatchedLabels.length > 6 ? '…' : ''}` : ''}.`,
+                        text: `Guía completa cargada en 1 sola plantilla sin crear carpetas ni archivos nuevos: ${res.matchedCount} horarios ya vinculados${res.unmatchedLabels.length > 0 ? ` · ${res.unmatchedLabels.length} horarios quedaron marcados "Por asignar" para que elijas tus videos, series o playlists` : ''}${res.generatedDays > 0 ? ` · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}` : ''}.`,
                       });
                     } else {
                       setSmartFeedback({
                         type: 'ok',
-                        text: `Plantilla regular única cargada sin duplicar carpetas (${daysCount} ${daysCount === 1 ? 'día' : 'días'}).`,
+                        text: `Guía completa cargada sin duplicar carpetas.`,
                       });
                     }
                   } finally {
@@ -1480,7 +1509,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               }}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg whitespace-nowrap"
             >
-              Solo mis archivos (sin crear carpetas)
+              Cargar guía completa (sin crear carpetas)
             </button>
             <button
               type="button"
@@ -2801,10 +2830,10 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     onChange={(e) => handleSlotTypeChange(e.target.value as TemplateSlotType)}
                     className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
                   >
-                    <option value="fixed_media">Programa / Video</option>
-                    <option value="series">Serie (Capítulos)</option>
-                    <option value="playlist">Playlist Horaria</option>
-                    <option value="playlist_rotate">Playlist Rotativa (1/día)</option>
+                    <option value="fixed_media">Media / Video ({mediaItems.length})</option>
+                    <option value="series">Serie ({seriesList.length})</option>
+                    <option value="playlist">Playlist Horaria ({playlists.length})</option>
+                    <option value="playlist_rotate">Playlist Rotativa 1/día ({playlists.length})</option>
                   </select>
                 </div>
 
@@ -2832,23 +2861,35 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     onChange={(e) => setSlotRefId(e.target.value)}
                     className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
                   >
-                    <option value="">Seleccionar...</option>
+                    <option value="">
+                      {slotType === 'fixed_media'
+                        ? filteredSlotMedia.length === 0
+                          ? 'Sin videos en esta categoría...'
+                          : 'Seleccionar video...'
+                        : slotType === 'series'
+                        ? seriesList.length === 0
+                          ? 'Aún no hay series creadas...'
+                          : 'Seleccionar serie...'
+                        : playlists.length === 0
+                        ? 'Aún no hay playlists creadas...'
+                        : 'Seleccionar playlist...'}
+                    </option>
                     {slotType === 'fixed_media' &&
                       filteredSlotMedia.map((m) => (
                         <option key={m.id} value={m.id}>
-                          {m.title} ({Math.round(m.durationSec / 60)}m)
+                          {m.title} ({Math.round(m.durationSec / 60)}m · {getItemCategoryLabel(m)})
                         </option>
                       ))}
                     {slotType === 'series' &&
                       seriesList.map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.title}
+                          {s.title} ({s.episodes.length} eps)
                         </option>
                       ))}
                     {(slotType === 'playlist' || slotType === 'playlist_rotate') &&
                       playlists.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name}
+                          {p.name} ({p.mediaIds.length} videos)
                         </option>
                       ))}
                   </select>
@@ -3358,7 +3399,9 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                             }}
                             onDragEnd={clearTplDragState}
                             className={`${
-                              editingSlotId === slot.id ? 'bg-amber-950/15' : ''
+                              !slot.refId ? 'bg-amber-950/10' : ''
+                            } ${
+                              editingSlotId === slot.id ? 'bg-amber-950/20' : ''
                             } ${
                               isDropRow ? 'border-t-2 border-t-amber-400 bg-amber-950/15' : ''
                             } ${draggingSlotId === slot.id ? 'opacity-50' : ''}`}
@@ -3377,15 +3420,33 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3 text-slate-400 whitespace-nowrap">
                               {slot.type === 'fixed_media'
-                                ? 'Programa'
+                                ? 'Media'
                                 : slot.type === 'series'
                                 ? 'Serie'
                                 : slot.type === 'playlist_rotate'
                                 ? 'Rotativa (1/día)'
                                 : 'Playlist'}
                             </td>
-                            <td className="py-2.5 px-3 font-medium text-white">
-                              {resolveRefName(slot)}
+                            <td className="py-2.5 px-3 font-medium">
+                              {!slot.refId ? (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-500/50 text-amber-300 text-[10px] font-semibold whitespace-nowrap">
+                                    Por asignar
+                                  </span>
+                                  <span className="text-amber-100/90">
+                                    {resolveRefName(slot)}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="space-y-0.5">
+                                  <div className="text-white">{resolveRefName(slot)}</div>
+                                  {slot.guideLabel && (
+                                    <div className="text-[10px] text-slate-500 font-normal">
+                                      Guía: {slot.guideLabel}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               <div className="flex items-center gap-1 flex-wrap">
@@ -3444,18 +3505,20 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                                 type="button"
                                 onClick={() => handleOpenQuickReplace(slot)}
                                 title={
-                                  slot.type === 'fixed_media'
-                                    ? 'Reemplazar este video con un toque'
-                                    : 'Reemplazar contenido con un toque'
+                                  slot.refId
+                                    ? 'Cambiar desde Media, Series o Playlists'
+                                    : 'Asignar video, serie o playlist desde tus módulos'
                                 }
                                 className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border mr-1.5 transition-colors ${
                                   replacingSlotId === slot.id
                                     ? 'bg-sky-600/30 border-sky-500 text-sky-200'
+                                    : !slot.refId
+                                    ? 'bg-amber-600 hover:bg-amber-500 border-amber-500 text-white'
                                     : 'bg-slate-800/80 border-slate-700 text-sky-300 hover:bg-sky-600 hover:text-white hover:border-sky-500'
                                 }`}
                               >
                                 <RefreshCw className="w-3 h-3" />
-                                Reemplazar
+                                {slot.refId ? 'Reemplazar' : 'Asignar'}
                               </button>
                               <button
                                 type="button"
@@ -3504,23 +3567,43 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
                                       <span className="font-semibold text-sky-300">
-                                        Elige el reemplazo (1 toque):
+                                        {slot.refId ? 'Cambiar' : 'Asignar'} {slot.guideLabel || slot.startTime}:
                                       </span>
+                                      <div className="inline-flex rounded-md bg-[#0B0F17] border border-slate-700 p-0.5 text-[10px]">
+                                        {[
+                                          { id: 'media' as const, label: `Media (${mediaItems.length})` },
+                                          { id: 'series' as const, label: `Series (${seriesList.length})` },
+                                          { id: 'playlists' as const, label: `Playlists (${playlists.length})` },
+                                        ].map((t) => (
+                                          <button
+                                            key={t.id}
+                                            type="button"
+                                            onClick={() => setReplaceTab(t.id)}
+                                            className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                              replaceTab === t.id
+                                                ? 'bg-sky-600 text-white'
+                                                : 'text-slate-400 hover:text-white'
+                                            }`}
+                                          >
+                                            {t.label}
+                                          </button>
+                                        ))}
+                                      </div>
                                       <input
                                         type="text"
                                         autoFocus
                                         value={replaceSearch}
                                         onChange={(e) => setReplaceSearch(e.target.value)}
                                         placeholder="Buscar..."
-                                        className="bg-[#0B0F17] border border-slate-700 rounded px-2.5 py-1 text-[11px] text-white w-44"
+                                        className="bg-[#0B0F17] border border-slate-700 rounded px-2.5 py-1 text-[11px] text-white w-40"
                                       />
-                                      {slot.type === 'fixed_media' && (
+                                      {replaceTab === 'media' && (
                                         <select
                                           value={replaceCatFilter}
                                           onChange={(e) => setReplaceCatFilter(e.target.value)}
                                           className="bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
                                         >
-                                          <option value="all">Todas las categorías</option>
+                                          <option value="all">Todas las carpetas</option>
                                           {mediaCategories.map((c) => (
                                             <option key={c} value={c}>
                                               {c}
@@ -3540,73 +3623,130 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                                   </div>
 
                                   <div className="flex gap-2 overflow-x-auto pb-1">
-                                    {slot.type === 'fixed_media' &&
-                                      mediaOptions.slice(0, 40).map((m) => (
-                                        <button
-                                          key={m.id}
-                                          type="button"
-                                          onClick={() =>
-                                            void handleQuickReplaceSlot(slot, m.id, m.title)
-                                          }
-                                          className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
-                                            m.id === slot.refId
-                                              ? 'bg-sky-900/40 border-sky-500 text-sky-200'
-                                              : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
-                                          }`}
-                                        >
-                                          <div className="text-[11px] font-medium truncate">
-                                            {m.title}
-                                          </div>
-                                          <div className="text-[10px] font-mono text-slate-400 truncate">
-                                            {formatDurationCompact(m.durationSec)} ·{' '}
-                                            {getItemCategoryLabel(m)}
-                                          </div>
-                                        </button>
+                                    {replaceTab === 'media' &&
+                                      (mediaOptions.length === 0 ? (
+                                        <div className="text-[11px] text-slate-400 py-2">
+                                          No hay videos en Catálogo Media para este filtro.
+                                        </div>
+                                      ) : (
+                                        mediaOptions.slice(0, 60).map((m) => (
+                                          <button
+                                            key={m.id}
+                                            type="button"
+                                            onClick={() =>
+                                              void handleQuickReplaceSlot(
+                                                slot,
+                                                'fixed_media',
+                                                m.id,
+                                                m.title
+                                              )
+                                            }
+                                            className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
+                                              slot.type === 'fixed_media' && m.id === slot.refId
+                                                ? 'bg-sky-900/40 border-sky-500 text-sky-200'
+                                                : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
+                                            }`}
+                                          >
+                                            <div className="text-[11px] font-medium truncate">
+                                              {m.title}
+                                            </div>
+                                            <div className="text-[10px] font-mono text-slate-400 truncate">
+                                              {formatDurationCompact(m.durationSec)} ·{' '}
+                                              {getItemCategoryLabel(m)}
+                                            </div>
+                                          </button>
+                                        ))
                                       ))}
-                                    {slot.type === 'series' &&
-                                      seriesOptions.map((s) => (
-                                        <button
-                                          key={s.id}
-                                          type="button"
-                                          onClick={() =>
-                                            void handleQuickReplaceSlot(slot, s.id, s.title)
-                                          }
-                                          className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
-                                            s.id === slot.refId
-                                              ? 'bg-sky-900/40 border-sky-500 text-sky-200'
-                                              : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
-                                          }`}
-                                        >
-                                          <div className="text-[11px] font-medium truncate">
-                                            {s.title}
-                                          </div>
-                                          <div className="text-[10px] font-mono text-slate-400">
-                                            {s.episodes.length} episodios
-                                          </div>
-                                        </button>
+                                    {replaceTab === 'series' &&
+                                      (seriesOptions.length === 0 ? (
+                                        <div className="text-[11px] text-slate-400 py-2">
+                                          Aún no tienes series creadas en el módulo de Series.
+                                        </div>
+                                      ) : (
+                                        seriesOptions.map((s) => (
+                                          <button
+                                            key={s.id}
+                                            type="button"
+                                            onClick={() =>
+                                              void handleQuickReplaceSlot(
+                                                slot,
+                                                'series',
+                                                s.id,
+                                                s.title
+                                              )
+                                            }
+                                            className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
+                                              slot.type === 'series' && s.id === slot.refId
+                                                ? 'bg-sky-900/40 border-sky-500 text-sky-200'
+                                                : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
+                                            }`}
+                                          >
+                                            <div className="text-[11px] font-medium truncate">
+                                              {s.title}
+                                            </div>
+                                            <div className="text-[10px] font-mono text-slate-400">
+                                              {s.episodes.length} episodios
+                                            </div>
+                                          </button>
+                                        ))
                                       ))}
-                                    {(slot.type === 'playlist' ||
-                                      slot.type === 'playlist_rotate') &&
-                                      plOptions.map((p) => (
-                                        <button
-                                          key={p.id}
-                                          type="button"
-                                          onClick={() =>
-                                            void handleQuickReplaceSlot(slot, p.id, p.name)
-                                          }
-                                          className={`shrink-0 max-w-[220px] text-left px-2.5 py-2 rounded-lg border transition-colors ${
-                                            p.id === slot.refId
-                                              ? 'bg-sky-900/40 border-sky-500 text-sky-200'
-                                              : 'bg-[#0B0F17] border-slate-700 hover:border-amber-500 text-white'
-                                          }`}
-                                        >
-                                          <div className="text-[11px] font-medium truncate">
-                                            {p.name}
+                                    {replaceTab === 'playlists' &&
+                                      (plOptions.length === 0 ? (
+                                        <div className="text-[11px] text-slate-400 py-2">
+                                          Aún no tienes playlists creadas en el módulo de Playlists.
+                                        </div>
+                                      ) : (
+                                        plOptions.map((p) => (
+                                          <div
+                                            key={p.id}
+                                            className={`shrink-0 max-w-[250px] px-2.5 py-2 rounded-lg border space-y-1.5 ${
+                                              (slot.type === 'playlist' ||
+                                                slot.type === 'playlist_rotate') &&
+                                              p.id === slot.refId
+                                                ? 'bg-sky-900/40 border-sky-500 text-sky-200'
+                                                : 'bg-[#0B0F17] border-slate-700 text-white'
+                                            }`}
+                                          >
+                                            <div>
+                                              <div className="text-[11px] font-medium truncate">
+                                                {p.name}
+                                              </div>
+                                              <div className="text-[10px] font-mono text-slate-400">
+                                                {p.mediaIds.length} videos
+                                              </div>
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleQuickReplaceSlot(
+                                                    slot,
+                                                    'playlist_rotate',
+                                                    p.id,
+                                                    `${p.name} (1/día)`
+                                                  )
+                                                }
+                                                className="px-2 py-0.5 rounded bg-amber-600/25 hover:bg-amber-600 border border-amber-500/50 text-amber-200 hover:text-white text-[10px] font-medium transition-colors"
+                                              >
+                                                Rotativa 1/día
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleQuickReplaceSlot(
+                                                    slot,
+                                                    'playlist',
+                                                    p.id,
+                                                    p.name
+                                                  )
+                                                }
+                                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-sky-600 border border-slate-600 text-slate-200 hover:text-white text-[10px] font-medium transition-colors"
+                                              >
+                                                Bloque
+                                              </button>
+                                            </div>
                                           </div>
-                                          <div className="text-[10px] font-mono text-slate-400">
-                                            {p.mediaIds.length} videos
-                                          </div>
-                                        </button>
+                                        ))
                                       ))}
                                   </div>
                                 </td>

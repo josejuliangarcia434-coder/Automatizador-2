@@ -719,9 +719,10 @@ export function generateScheduleRange(
       const sortedSlots = [...matchingTemplate.slots]
         .filter(
           (slot) =>
-            !slot.daysOfWeek ||
-            slot.daysOfWeek.length === 0 ||
-            slot.daysOfWeek.includes(dayOfWeek)
+            Boolean(slot.refId) &&
+            (!slot.daysOfWeek ||
+              slot.daysOfWeek.length === 0 ||
+              slot.daysOfWeek.includes(dayOfWeek))
         )
         .sort((a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime));
 

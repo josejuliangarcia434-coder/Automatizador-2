@@ -1777,32 +1777,34 @@ export function useBroadcastStore() {
       if (nextAuto !== tpl.autoFillPlaylistId) changed = true;
 
       const nextSlots = tpl.slots
-        .filter((sl) => {
-          if (sl.type === 'fixed_media' && sl.refId && !mediaIds.has(sl.refId)) {
+        .reduce<DayTemplate['slots']>((acc, sl) => {
+          const missingRef =
+            (sl.type === 'fixed_media' && sl.refId && !mediaIds.has(sl.refId)) ||
+            (sl.type === 'series' && sl.refId && !seriesIds.has(sl.refId)) ||
+            ((sl.type === 'playlist' || sl.type === 'playlist_rotate') &&
+              sl.refId &&
+              !playlistIds.has(sl.refId));
+          if (missingRef) {
             changed = true;
-            return false;
+            if (sl.guideLabel) {
+              acc.push({
+                ...sl,
+                refId: '',
+                ...(sl.adPodId && !podIds.has(sl.adPodId)
+                  ? { adPodId: '', adBreakIntervalMin: 0 }
+                  : {}),
+              });
+            }
+            return acc;
           }
-          if (sl.type === 'series' && sl.refId && !seriesIds.has(sl.refId)) {
-            changed = true;
-            return false;
-          }
-          if (
-            (sl.type === 'playlist' || sl.type === 'playlist_rotate') &&
-            sl.refId &&
-            !playlistIds.has(sl.refId)
-          ) {
-            changed = true;
-            return false;
-          }
-          return true;
-        })
-        .map((sl) => {
           if (sl.adPodId && !podIds.has(sl.adPodId)) {
             changed = true;
-            return { ...sl, adPodId: '', adBreakIntervalMin: 0 };
+            acc.push({ ...sl, adPodId: '', adBreakIntervalMin: 0 });
+            return acc;
           }
-          return sl;
-        });
+          acc.push(sl);
+          return acc;
+        }, []);
 
       const nextWindows = (tpl.adWindows || []).filter((w) => {
         if (w.adPodId && !podIds.has(w.adPodId)) {
@@ -2646,9 +2648,8 @@ export function useBroadcastStore() {
           ? mergeCategories(mediaCategories, unified.newMediaItems)
           : mediaCategories;
 
-      const gen =
-        unified.template.slots.length > 0
-          ? generateScheduleRange({
+      const gen = unified.template.slots.some((s) => Boolean(s.refId))
+        ? generateScheduleRange({
               ownerId: activeOwnerId,
               startDateKey: getDateKey(new Date()),
               daysCount: Math.max(1, Math.min(31, Math.round(daysCount))),

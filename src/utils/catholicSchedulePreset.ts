@@ -902,7 +902,6 @@ export function buildUnifiedCatholicTemplate(params: {
     } else {
       refId = resolvePlaylistRef(spec.refPlaceholderId, spec.keywords, spec.label, false);
     }
-    if (!refId) continue;
     slots.push({
       id: spec.id,
       startTime: spec.startTime,
@@ -910,6 +909,7 @@ export function buildUnifiedCatholicTemplate(params: {
       type: spec.type,
       isFixedTime: true,
       refId,
+      guideLabel: spec.label,
       adPodId: '',
       adBreakIntervalMin: 0,
       ...(spec.daysOfWeek ? { daysOfWeek: spec.daysOfWeek } : {}),
