@@ -136,7 +136,7 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
   onSendCommand,
   onJumpToControl,
 }) => {
-  const store = useBroadcastStore();
+  const store = useBroadcastStore({ forceCloudMode: true });
   const [trafficConfig, setTrafficConfig] = useState<TrafficConfig>(() => loadTrafficConfig());
   const [autoPrunePastDays, setAutoPrunePastDays] = useState<boolean>(
     () => loadLocalBroadcastPrefs().autoPrunePastDays

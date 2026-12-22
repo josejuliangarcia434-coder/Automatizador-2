@@ -4,6 +4,8 @@ import {
   Check,
   CheckCircle2,
   Cloud,
+  CloudDownload,
+  CloudUpload,
   Copy,
   RefreshCw,
   Smartphone,
@@ -12,6 +14,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { RemoteHostLogEntry } from '../hooks/useRemoteControl';
+
+interface PushCloudResult {
+  ok: boolean;
+  uploadedDocs: number;
+  deletedStaleDocs: number;
+  error?: string;
+}
 
 interface RemoteSetupViewProps {
   isCloudActive: boolean;
@@ -26,6 +35,9 @@ interface RemoteSetupViewProps {
   onPublishNow: () => void;
   onSignIn: () => void;
   localOnlyMode?: boolean;
+  cloudPendingPush?: boolean;
+  onPushLocalToCloud?: () => Promise<PushCloudResult>;
+  onReloadFromCloud?: () => Promise<boolean>;
   onDisableCloudMode?: () => void;
 }
 
@@ -70,12 +82,75 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
   onPublishNow,
   onSignIn,
   localOnlyMode = false,
+  cloudPendingPush = false,
+  onPushLocalToCloud,
+  onReloadFromCloud,
   onDisableCloudMode,
 }) => {
   const [copied, setCopied] = useState(false);
   const [remoteUrl, setRemoteUrl] = useState<string>(() => getDefaultRemoteUrl());
   const [editingUrl, setEditingUrl] = useState(false);
   const [urlDraft, setUrlDraft] = useState(remoteUrl);
+  const [syncActionBusy, setSyncActionBusy] = useState<'push' | 'pull' | null>(null);
+  const [syncActionFeedback, setSyncActionFeedback] = useState<{
+    tone: 'ok' | 'error';
+    message: string;
+  } | null>(null);
+
+  const handlePushLocal = async () => {
+    if (!onPushLocalToCloud || syncActionBusy) return;
+    setSyncActionBusy('push');
+    setSyncActionFeedback(null);
+    try {
+      const res = await onPushLocalToCloud();
+      if (res.ok) {
+        onPublishNow();
+        setSyncActionFeedback({
+          tone: 'ok',
+          message: `PC subida al móvil: ${res.uploadedDocs} registros enviados y ${res.deletedStaleDocs} antiguos eliminados en la nube. Recarga la página en tu celular.`,
+        });
+      } else {
+        setSyncActionFeedback({
+          tone: 'error',
+          message: res.error || 'No se pudo subir la versión local a la nube.',
+        });
+      }
+    } catch (err) {
+      setSyncActionFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Error inesperado al subir a la nube.',
+      });
+    } finally {
+      setSyncActionBusy(null);
+    }
+  };
+
+  const handlePullCloud = async () => {
+    if (!onReloadFromCloud || syncActionBusy) return;
+    setSyncActionBusy('pull');
+    setSyncActionFeedback(null);
+    try {
+      const ok = await onReloadFromCloud();
+      if (ok) {
+        setSyncActionFeedback({
+          tone: 'ok',
+          message: 'Datos actualizados desde la nube hacia esta PC.',
+        });
+      } else {
+        setSyncActionFeedback({
+          tone: 'error',
+          message: 'No se pudo descargar la copia de la nube.',
+        });
+      }
+    } catch (err) {
+      setSyncActionFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Error inesperado al descargar de la nube.',
+      });
+    } finally {
+      setSyncActionBusy(null);
+    }
+  };
 
   const effectiveRemoteUrl = useMemo(() => {
     const cleanBase = remoteUrl.trim();
@@ -156,18 +231,76 @@ export const RemoteSetupView: React.FC<RemoteSetupViewProps> = ({
         </label>
       </div>
 
-      {isCloudActive && onDisableCloudMode && (
-        <div className="bg-[#101218] border border-white/[0.07] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <span className="text-slate-300">
-            Nube temporalmente activa para Control Móvil ({userEmail || userDisplayName || 'Cuenta Google'}).
-          </span>
-          <button
-            type="button"
-            onClick={onDisableCloudMode}
-            className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-slate-200 font-medium whitespace-nowrap shrink-0"
-          >
-            Volver a modo 100% local
-          </button>
+      {isCloudActive && (
+        <div
+          className={`rounded-xl px-4 py-3.5 space-y-3 text-xs border ${
+            cloudPendingPush
+              ? 'bg-amber-950/25 border-amber-500/40'
+              : 'bg-[#101218] border-white/[0.07]'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="text-slate-100 font-medium">
+                {cloudPendingPush
+                  ? 'Tu versión local de la PC está protegida y lista para enviarse al móvil'
+                  : `Nube activa para Control Móvil (${userEmail || userDisplayName || 'Cuenta Google'})`}
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {cloudPendingPush
+                  ? 'No se sobrescribió tu PC con datos antiguos de la nube. Pulsa "Subir mi PC al móvil" para reemplazar la nube con lo que ves ahora mismo en esta computadora.'
+                  : 'Si hiciste cambios en modo local o el celular todavía muestra horarios viejos, reemplaza la nube con la copia real de esta PC.'}
+              </p>
+            </div>
+            {onDisableCloudMode && (
+              <button
+                type="button"
+                onClick={onDisableCloudMode}
+                className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-slate-200 font-medium whitespace-nowrap shrink-0"
+              >
+                Volver a modo 100% local
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onPushLocalToCloud && (
+              <button
+                type="button"
+                disabled={syncActionBusy !== null}
+                onClick={() => void handlePushLocal()}
+                className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                {syncActionBusy === 'push'
+                  ? 'Subiendo PC al móvil...'
+                  : 'Subir mi PC al móvil (reemplazar nube)'}
+              </button>
+            )}
+            {onReloadFromCloud && (
+              <button
+                type="button"
+                disabled={syncActionBusy !== null}
+                onClick={() => void handlePullCloud()}
+                className="px-3 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] disabled:opacity-60 border border-white/[0.1] text-slate-300 font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                {syncActionBusy === 'pull' ? 'Descargando...' : 'Descargar nube → PC'}
+              </button>
+            )}
+          </div>
+
+          {syncActionFeedback && (
+            <div
+              className={`rounded-lg px-3 py-2 text-[11px] border ${
+                syncActionFeedback.tone === 'ok'
+                  ? 'bg-emerald-950/35 border-emerald-500/35 text-emerald-200'
+                  : 'bg-red-950/35 border-red-500/35 text-red-200'
+              }`}
+            >
+              {syncActionFeedback.message}
+            </div>
+          )}
         </div>
       )}
 

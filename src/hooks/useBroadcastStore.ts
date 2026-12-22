@@ -284,12 +284,17 @@ function loadLocalSnapshot(): LocalWorkspaceSnapshot {
   };
 }
 
-export function useBroadcastStore() {
-  const [localOnlyMode, setLocalOnlyMode] = useState<boolean>(() => loadLocalOnlyMode());
+export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
+  const forceCloudMode = Boolean(options?.forceCloudMode);
+  const [localOnlyMode, setLocalOnlyMode] = useState<boolean>(() =>
+    forceCloudMode ? false : loadLocalOnlyMode()
+  );
+  const effectiveLocalOnly = forceCloudMode ? false : localOnlyMode;
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [cloudPendingPush, setCloudPendingPush] = useState(false);
 
   const initialLocal = useRef<LocalWorkspaceSnapshot>(loadLocalSnapshot());
 
@@ -313,8 +318,9 @@ export function useBroadcastStore() {
 
   const cloudExistingScheduleIds = useRef<Set<string>>(new Set());
   const hasSeededCloud = useRef<boolean>(false);
+  const preferLocalOnConnectRef = useRef<boolean>(false);
 
-  const isCloudActive = Boolean(!localOnlyMode && authReady && user && user.emailVerified);
+  const isCloudActive = Boolean(!effectiveLocalOnly && authReady && user && user.emailVerified);
   const activeOwnerId = isCloudActive && user ? user.uid : 'local_operator';
 
   // Persist local snapshot whenever in local mode
@@ -658,7 +664,7 @@ export function useBroadcastStore() {
   }, []);
 
   useEffect(() => {
-    if (localOnlyMode) {
+    if (effectiveLocalOnly) {
       setAuthReady(true);
       setLoadingCloud(false);
       return;
@@ -667,25 +673,270 @@ export function useBroadcastStore() {
       setUser(firebaseUser);
       setAuthReady(true);
       if (firebaseUser && firebaseUser.emailVerified) {
+        if (preferLocalOnConnectRef.current && !forceCloudMode) {
+          // Keep the PC's real local state instead of overwriting it with stale cloud docs!
+          preferLocalOnConnectRef.current = false;
+          setCloudPendingPush(true);
+          setLoadingCloud(false);
+          return;
+        }
         void loadCloudWorkspace(firebaseUser.uid, firebaseUser.displayName || 'Operador');
       }
     });
     return unsub;
-  }, [loadCloudWorkspace, localOnlyMode]);
+  }, [effectiveLocalOnly, forceCloudMode, loadCloudWorkspace]);
 
   const reloadCloudWorkspace = useCallback(async () => {
-    if (localOnlyMode || !user || !user.emailVerified) return false;
+    if (effectiveLocalOnly || !user || !user.emailVerified) return false;
+    setCloudPendingPush(false);
     await loadCloudWorkspace(user.uid, user.displayName || 'Operador', true);
     return true;
-  }, [loadCloudWorkspace, localOnlyMode, user]);
+  }, [effectiveLocalOnly, loadCloudWorkspace, user]);
+
+  const pushLocalWorkspaceToCloud = useCallback(async (): Promise<{
+    ok: boolean;
+    uploadedDocs: number;
+    deletedStaleDocs: number;
+    error?: string;
+  }> => {
+    if (effectiveLocalOnly || !user || !user.emailVerified) {
+      return {
+        ok: false,
+        uploadedDocs: 0,
+        deletedStaleDocs: 0,
+        error: 'Conecta tu cuenta Google en esta PC para sincronizar con el móvil.',
+      };
+    }
+    const uid = user.uid;
+    setLoadingCloud(true);
+    setSyncError(null);
+    try {
+      const colNames = [
+        'mediaItems',
+        'series',
+        'playlists',
+        'adPods',
+        'dayTemplates',
+        'scheduleDays',
+      ] as const;
+
+      const existingIdsByCol: Record<(typeof colNames)[number], Set<string>> = {
+        mediaItems: new Set(),
+        series: new Set(),
+        playlists: new Set(),
+        adPods: new Set(),
+        dayTemplates: new Set(),
+        scheduleDays: new Set(),
+      };
+
+      await Promise.all(
+        colNames.map(async (colName) => {
+          const snap = await getDocs(
+            query(collection(db, 'users', uid, colName), where('ownerId', '==', uid))
+          );
+          snap.docs.forEach((d) => existingIdsByCol[colName].add(d.id));
+        })
+      );
+
+      // Helper to commit queued batch operations safely under Firestore's 500-op limit
+      type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
+      const ops: BatchOp[] = [];
+      let uploadedDocs = 0;
+      let deletedStaleDocs = 0;
+
+      // Profile doc
+      const profileRef = doc(db, 'users', uid);
+      const profileSnap = await getDoc(profileRef);
+      const cleanStation = stationName.trim().slice(0, 80) || 'Mi Canal TV';
+      const cleanCats = cleanCategories(mediaCategories).slice(0, 40);
+      if (profileSnap.exists()) {
+        ops.push((b) =>
+          b.update(profileRef, {
+            displayName: (user.displayName || 'Operador').slice(0, 100),
+            stationName: cleanStation,
+            mediaCategories: cleanCats,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else {
+        ops.push((b) =>
+          b.set(profileRef, {
+            uid,
+            displayName: (user.displayName || 'Operador').slice(0, 100),
+            stationName: cleanStation,
+            mediaCategories: cleanCats,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      // vMix config doc
+      const vmixRef = doc(db, 'users', uid, 'vmixConfig', 'default');
+      const vmixSnap = await getDoc(vmixRef);
+      const vmixFields = {
+        host: vmixConfig.host.slice(0, 100),
+        port: safeClampInt(vmixConfig.port, 1, 65535, 8088),
+        bridgeUrl: vmixConfig.bridgeUrl.slice(0, 200),
+        connectionMode: vmixConfig.connectionMode,
+        defaultTransition: vmixConfig.defaultTransition,
+        transitionMs: safeClampInt(vmixConfig.transitionMs, 0, 5000, 500),
+        adInputNumber: safeClampInt(vmixConfig.adInputNumber, 1, 200, 2),
+        overlayChannel: safeClampInt(vmixConfig.overlayChannel, 1, 4, 1),
+        overlayInputNumber: safeClampInt(vmixConfig.overlayInputNumber, 1, 200, 3),
+        enableOverlays: Boolean(vmixConfig.enableOverlays),
+        autoLoadInputs: Boolean(vmixConfig.autoLoadInputs),
+        autoRemovePreviousInput: Boolean(vmixConfig.autoRemovePreviousInput),
+        autoRefreshDailyVideos: Boolean(vmixConfig.autoRefreshDailyVideos),
+        dailyRefreshTime: (vmixConfig.dailyRefreshTime || '21:05').slice(0, 8),
+        pollIntervalMs: safeClampInt(vmixConfig.pollIntervalMs, 250, 10000, 1000),
+        autoResumePrerollSec: safeClampInt(vmixConfig.autoResumePrerollSec, 0, 120, 3),
+        enablePreloadPreview: Boolean(vmixConfig.enablePreloadPreview),
+        preloadLeadSec: safeClampInt(vmixConfig.preloadLeadSec ?? 15, 3, 120, 15),
+        useVmixEndOfFileTrigger: Boolean(vmixConfig.useVmixEndOfFileTrigger),
+        emergencyInputNumber: safeClampInt(vmixConfig.emergencyInputNumber ?? 0, 0, 200, 0),
+        emergencyFilePath: (vmixConfig.emergencyFilePath || '').slice(0, 300),
+        autoFallbackToEmergency: Boolean(vmixConfig.autoFallbackToEmergency),
+        forceAudioOn: Boolean(vmixConfig.forceAudioOn),
+        autoStartWithWindows: Boolean(vmixConfig.autoStartWithWindows),
+        autoStartBroadcastOnBoot: Boolean(vmixConfig.autoStartBroadcastOnBoot),
+        updatedAt: serverTimestamp(),
+      };
+      if (vmixSnap.exists()) {
+        ops.push((b) => b.update(vmixRef, vmixFields));
+      } else {
+        ops.push((b) =>
+          b.set(vmixRef, { ownerId: uid, ...vmixFields, createdAt: serverTimestamp() })
+        );
+      }
+
+      const queueCollectionMirror = <T extends { id: string }>(
+        colName: (typeof colNames)[number],
+        localItems: T[],
+        toFields: (item: T) => Record<string, unknown>
+      ) => {
+        const localIds = new Set(localItems.map((i) => i.id));
+        existingIdsByCol[colName].forEach((existingId) => {
+          if (!localIds.has(existingId)) {
+            const ref = doc(db, 'users', uid, colName, existingId);
+            ops.push((b) => b.delete(ref));
+            deletedStaleDocs++;
+          }
+        });
+        localItems.forEach((item) => {
+          const ref = doc(db, 'users', uid, colName, item.id);
+          const fields = { ...toFields(item), updatedAt: serverTimestamp() };
+          if (existingIdsByCol[colName].has(item.id)) {
+            ops.push((b) => b.update(ref, fields));
+          } else {
+            ops.push((b) =>
+              b.set(ref, { ownerId: uid, ...fields, createdAt: serverTimestamp() })
+            );
+          }
+          uploadedDocs++;
+        });
+      };
+
+      queueCollectionMirror('mediaItems', mediaItems, (item) => ({
+        title: item.title.slice(0, 120),
+        category: item.category,
+        categoryLabel: (item.categoryLabel || '').slice(0, 60),
+        filePath: item.filePath.slice(0, 300),
+        durationSec: safeClampInt(item.durationSec, 1, 86400, 60),
+        vmixInputName: item.vmixInputName.slice(0, 100),
+        allowAdInterrupt: Boolean(item.allowAdInterrupt),
+        isDailyReplaceable: Boolean(item.isDailyReplaceable),
+        dailyWatchFolder: (item.dailyWatchFolder || '').slice(0, 300),
+      }));
+
+      queueCollectionMirror('series', seriesList, (s) => ({
+        title: s.title.slice(0, 120),
+        synopsis: s.synopsis.slice(0, 400),
+        airDays: s.airDays,
+        nextEpisodeIndex: safeClampInt(s.nextEpisodeIndex, 0, 1000, 0),
+        episodes: s.episodes.slice(0, 400),
+      }));
+
+      queueCollectionMirror('playlists', playlists, (p) => ({
+        name: p.name.slice(0, 100),
+        mode: p.mode,
+        mediaIds: p.mediaIds.slice(0, 200),
+        targetSlotStart: p.targetSlotStart,
+        targetSlotEnd: p.targetSlotEnd,
+        cutMode: p.cutMode,
+        isFillerOnly: Boolean(p.isFillerOnly),
+      }));
+
+      queueCollectionMirror('adPods', adPods, (pod) => ({
+        name: pod.name.slice(0, 100),
+        introMediaId: pod.introMediaId,
+        outroMediaId: pod.outroMediaId,
+        spotIds: pod.spotIds.slice(0, 100),
+        prerollOverlapSec: safeClampInt(pod.prerollOverlapSec, 0, 120, 3),
+      }));
+
+      queueCollectionMirror('dayTemplates', dayTemplates, (tpl) => ({
+        name: tpl.name.slice(0, 100),
+        daysOfWeek: tpl.daysOfWeek,
+        slots: tpl.slots.slice(0, 40),
+        adWindows: (tpl.adWindows || []).slice(0, 20),
+        autoFillPlaylistId: tpl.autoFillPlaylistId,
+      }));
+
+      queueCollectionMirror('scheduleDays', scheduleDays, (day) => ({
+        dateKey: day.dateKey,
+        blocks: day.blocks.slice(0, 250),
+        totalDurationSec: safeClampInt(
+          day.blocks.slice(0, 250).reduce((acc, blk) => acc + Math.round(blk.durationSec), 0),
+          0,
+          172800,
+          0
+        ),
+      }));
+
+      const CHUNK_SIZE = 300;
+      for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + CHUNK_SIZE).forEach((fn) => fn(batch));
+        await batch.commit();
+      }
+
+      cloudExistingScheduleIds.current = new Set(scheduleDays.map((d) => d.dateKey));
+      setCloudPendingPush(false);
+      return { ok: true, uploadedDocs, deletedStaleDocs };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo subir la versión de PC a la nube.';
+      setSyncError(msg);
+      return { ok: false, uploadedDocs: 0, deletedStaleDocs: 0, error: msg };
+    } finally {
+      setLoadingCloud(false);
+    }
+  }, [
+    adPods,
+    dayTemplates,
+    effectiveLocalOnly,
+    mediaCategories,
+    mediaItems,
+    playlists,
+    scheduleDays,
+    seriesList,
+    stationName,
+    user,
+    vmixConfig,
+  ]);
 
   const enableCloudMode = useCallback(() => {
+    if (!forceCloudMode && localOnlyMode) {
+      preferLocalOnConnectRef.current = true;
+    }
     saveLocalOnlyMode(false);
     setLocalOnlyMode(false);
     setSyncError(null);
-  }, []);
+  }, [forceCloudMode, localOnlyMode]);
 
   const disableCloudMode = useCallback(async () => {
+    preferLocalOnConnectRef.current = false;
+    setCloudPendingPush(false);
     saveLocalOnlyMode(true);
     setLocalOnlyMode(true);
     setSyncError(null);
@@ -745,6 +996,9 @@ export function useBroadcastStore() {
   const signInWithGoogle = useCallback(async () => {
     try {
       setSyncError(null);
+      if (!forceCloudMode && localOnlyMode) {
+        preferLocalOnConnectRef.current = true;
+      }
       saveLocalOnlyMode(false);
       setLocalOnlyMode(false);
       await signInWithPopup(auth, googleProvider);
@@ -2878,7 +3132,7 @@ export function useBroadcastStore() {
     applyCatholicPreset,
     saveVmixConfig,
     syncOperationalPrefsToCloud: async (trafficConfigOverride?: Record<string, unknown>) => {
-      if (localOnlyMode || !isCloudActive || !user) return false;
+      if (effectiveLocalOnly || !isCloudActive || !user) return false;
       try {
         const ref = doc(db, 'users', user.uid, 'workspacePrefs', 'default');
         const existingSnap = await getDoc(ref);
@@ -2921,6 +3175,8 @@ export function useBroadcastStore() {
         return false;
       }
     },
+    cloudPendingPush,
+    pushLocalWorkspaceToCloud,
     exportWorkspaceBackup,
     importWorkspaceBackup,
     reloadCloudWorkspace,

@@ -881,6 +881,9 @@ function BroadcastWorkspace() {
               onPublishNow={() => void remoteHost.pushStatusNow()}
               onSignIn={() => void store.signInWithGoogle()}
               localOnlyMode={store.localOnlyMode}
+              cloudPendingPush={store.cloudPendingPush}
+              onPushLocalToCloud={store.pushLocalWorkspaceToCloud}
+              onReloadFromCloud={store.reloadCloudWorkspace}
               onDisableCloudMode={() => {
                 handleToggleRemoteHost(false);
                 void store.disableCloudMode();
