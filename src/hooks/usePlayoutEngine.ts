@@ -21,16 +21,17 @@ import {
   toBroadcastOffsetSec,
 } from '../utils/timecode';
 import {
+  applyVmixTitleTexts,
   doesVmixInputMatchTarget,
   ensureVmixInputLoaded,
   fetchVmixStatus,
   loadAdPodIntoVmixList,
   preloadVmixInputToPreview,
+  pushVmixBannerState,
   removeVmixInput,
   sendVmixCommand,
   setVmixInputVolume,
   setVmixOverlayState,
-  setVmixTitleText,
   transitionAndEnsureOnAir,
   triggerEmergencyInput,
   VmixStatusResponse,
@@ -41,6 +42,7 @@ import {
   getBlockTrim,
   getCategoryVolumePreset,
   loadV3Settings,
+  VmixBrowserBannerConfig,
   VmixTitleSlotConfig,
 } from '../utils/v3WorkspacePrefs';
 import { cleanDisplayTitle, isMusicBlock } from '../utils/vmixTitleTemplates';
@@ -770,10 +772,88 @@ export function usePlayoutEngine({
       const channels = Array.from(activeTitleChannelsRef.current);
       activeTitleChannelsRef.current.clear();
       if (!sendOut || channels.length === 0) return;
+      const v3Titles = loadV3Settings().titleTemplates;
+      if (v3Titles.mode === 'browser' && vmixConfigRef.current.connectionMode === 'bridge') {
+        void pushVmixBannerState(vmixConfigRef.current, v3Titles.browserBanner.inputNumber, {
+          visible: false,
+          mode: 'now',
+          label: '',
+          title: '',
+          sub: '',
+          position: v3Titles.browserBanner.position,
+        });
+      }
       for (const ch of channels) {
         const res = await setVmixOverlayState(vmixConfigRef.current, false, ch);
         appendLog(`OverlayInput${ch}Out`, { Motivo: 'Limpiar título' }, res.ok, res.detail);
       }
+    },
+    [appendLog]
+  );
+
+  const showBrowserBanner = useCallback(
+    async (
+      bannerCfg: VmixBrowserBannerConfig,
+      mode: 'now' | 'music' | 'next',
+      labelText: string,
+      headline: string,
+      subtitle: string,
+      visibleDurationSec: number
+    ) => {
+      const cfg = vmixConfigRef.current;
+      const ch = Math.max(1, Math.min(8, bannerCfg.overlayChannel || 2));
+      const inp = Math.max(1, Math.min(200, bannerCfg.inputNumber || 5));
+
+      const pushRes = await pushVmixBannerState(cfg, inp, {
+        visible: true,
+        mode,
+        label: labelText,
+        title: headline,
+        sub: subtitle,
+        position: bannerCfg.position,
+      });
+      appendLog(
+        'BANNER_UPDATE',
+        { Input: inp, Modo: mode, Titulo: headline },
+        pushRes.ok,
+        pushRes.detail
+      );
+
+      // Brief settle so the Chromium/Web Browser input renders the updated text cleanly
+      if (cfg.connectionMode !== 'simulator') {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+
+      const inRes = await setVmixOverlayState(cfg, true, ch, inp);
+      appendLog(
+        `OverlayInput${ch}In`,
+        { Input: inp, Banner: `${labelText}: ${headline}` },
+        inRes.ok,
+        inRes.detail
+      );
+
+      activeTitleChannelsRef.current.add(ch);
+      const prevTimer = titleHideTimersRef.current.get(ch);
+      if (prevTimer) clearTimeout(prevTimer);
+      const hideMs = Math.max(1000, Math.round(visibleDurationSec * 1000));
+      const timer = setTimeout(() => {
+        titleHideTimersRef.current.delete(ch);
+        activeTitleChannelsRef.current.delete(ch);
+        if (cfg.connectionMode === 'bridge') {
+          void pushVmixBannerState(vmixConfigRef.current, inp, {
+            visible: false,
+            mode,
+            label: labelText,
+            title: headline,
+            sub: subtitle,
+            position: bannerCfg.position,
+          });
+        }
+        void setVmixOverlayState(vmixConfigRef.current, false, ch).then((outRes) => {
+          appendLog(`OverlayInput${ch}Out`, { Banner: labelText }, outRes.ok, outRes.detail);
+        });
+      }, hideMs);
+      titleHideTimersRef.current.set(ch, timer);
     },
     [appendLog]
   );
@@ -791,24 +871,31 @@ export function usePlayoutEngine({
       const inp = Math.max(1, Math.min(200, slot.inputNumber || 2));
       const label = slotKey === 'nowPlaying' ? 'Estás viendo' : 'A continuación';
 
-      let didSetText = false;
-      if (slot.titleField.trim()) {
-        const tRes = await setVmixTitleText(cfg, inp, slot.titleField, headline, 1);
-        appendLog('SetText (Título)', { Input: inp, Field: slot.titleField, Value: headline }, tRes.ok, tRes.detail);
-        didSetText = true;
-      }
-      if (slot.subtitleField.trim()) {
-        const sRes = await setVmixTitleText(cfg, inp, slot.subtitleField, subtitle, 2);
-        appendLog('SetText (Subtítulo)', { Input: inp, Field: slot.subtitleField, Value: subtitle }, sRes.ok, sRes.detail);
-        didSetText = true;
-      }
+      const textRes = await applyVmixTitleTexts(cfg, inp, {
+        preferredTitleField: slot.titleField,
+        preferredSubtitleField: slot.subtitleField,
+        headline,
+        subtitle,
+        knownInputs: vmixStatusRef.current.inputs,
+      });
+      appendLog(
+        'SetText (Título)',
+        {
+          Input: inp,
+          Field: textRes.titleUsed || slot.titleField || 'auto',
+          Value: headline,
+        },
+        textRes.ok,
+        textRes.detail
+      );
 
       // Brief settle so vMix finishes painting the updated WPF/GT text before animating the overlay IN
-      if (didSetText && cfg.connectionMode !== 'simulator') {
-        await new Promise((resolve) => setTimeout(resolve, 90));
+      if (textRes.detectedFieldsCount > 0 && cfg.connectionMode !== 'simulator') {
+        await new Promise((resolve) => setTimeout(resolve, 110));
       }
 
-      const inRes = await setVmixOverlayState(cfg, true, ch, inp);
+      const targetOverlayInput = textRes.targetRef || inp;
+      const inRes = await setVmixOverlayState(cfg, true, ch, targetOverlayInput);
       appendLog(
         `OverlayInput${ch}In`,
         { Input: inp, Titulo: `${label}: ${headline}` },
@@ -847,6 +934,7 @@ export function usePlayoutEngine({
     const overlayChannels = Array.from(
       new Set([
         vmixConfigRef.current.overlayChannel || 1,
+        tt.browserBanner.overlayChannel,
         tt.nowPlaying.overlayChannel,
         tt.upNext.overlayChannel,
       ])
@@ -2405,9 +2493,10 @@ export function usePlayoutEngine({
       const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
       const following = workingDay.blocks[curIdx + 1];
 
-      // Automatic Lower-Third Titles ("Estás viendo" & "A continuación") — NEVER during Live or Ads
+      // Automatic Lower-Third Titles / Browser Banner — NEVER during Live or Ads
       if (activeBlk.sourceType !== 'live' && !prev.emergencyActive) {
         const v3Titles = loadV3Settings().titleTemplates;
+        const isBrowserMode = v3Titles.mode === 'browser';
         const activeIsMusic = isMusicBlock(activeBlk, mediaItemsRef.current);
         const blockedByCategory =
           (activeBlk.category === 'ad' && v3Titles.hideOnAds) ||
@@ -2421,10 +2510,21 @@ export function usePlayoutEngine({
         }
 
         if (!blockedByCategory) {
-          const upNextReservedSec =
-            v3Titles.upNext.enabled && following ? v3Titles.upNextLeadSec : 0;
-          const hasRoomBeforeUpNext =
-            remainingBlockSec > upNextReservedSec + v3Titles.nowPlaying.durationSec + 4;
+          const bannerDur = isBrowserMode
+            ? v3Titles.browserBanner.durationSec
+            : v3Titles.nowPlaying.durationSec;
+          const upNextEnabled = isBrowserMode
+            ? v3Titles.browserBanner.enabled
+            : v3Titles.upNext.enabled;
+          const nowEnabled = isBrowserMode
+            ? v3Titles.browserBanner.enabled
+            : v3Titles.nowPlaying.enabled;
+          const upNextDur = isBrowserMode
+            ? v3Titles.browserBanner.durationSec
+            : v3Titles.upNext.durationSec;
+
+          const upNextReservedSec = upNextEnabled && following ? v3Titles.upNextLeadSec : 0;
+          const hasRoomBeforeUpNext = remainingBlockSec > upNextReservedSec + bannerDur + 4;
 
           const lastShownAt = nowPlayingLastElapsedRef.current;
           const repeatSec = Math.max(0, v3Titles.nowPlayingRepeatMin || 0) * 60;
@@ -2433,33 +2533,38 @@ export function usePlayoutEngine({
           const shouldShowRepeat =
             lastShownAt !== null && repeatSec > 0 && nextElapsed - lastShownAt >= repeatSec;
 
-          // 1. "Estás viendo" at entry AND optionally repeating every X minutes while the video plays
-          if (
-            v3Titles.nowPlaying.enabled &&
-            hasRoomBeforeUpNext &&
-            (shouldShowInitial || shouldShowRepeat)
-          ) {
+          // 1. "Estás viendo" (or "Espacio Musical") at entry AND repeating every X minutes
+          if (nowEnabled && hasRoomBeforeUpNext && (shouldShowInitial || shouldShowRepeat)) {
             nowPlayingLastElapsedRef.current = nextElapsed;
             const cleanedTitle = cleanDisplayTitle(activeBlk.title) || activeBlk.title;
             const useMusicLabel = v3Titles.showMusicFiller && activeIsMusic;
             const headline = useMusicLabel
               ? v3Titles.musicFillerLabel || 'Espacio Musical'
               : cleanedTitle;
-            const subtitle = useMusicLabel
-              ? cleanedTitle
-              : activeBlk.subtitle || '';
-            void showTitleTemplate(
-              'nowPlaying',
-              v3Titles.nowPlaying,
-              headline,
-              subtitle,
-              v3Titles.nowPlaying.durationSec
-            );
+            const subtitle = useMusicLabel ? cleanedTitle : activeBlk.subtitle || '';
+            if (isBrowserMode) {
+              void showBrowserBanner(
+                v3Titles.browserBanner,
+                useMusicLabel ? 'music' : 'now',
+                useMusicLabel ? 'ESTÁS VIENDO' : 'ESTÁS VIENDO',
+                headline,
+                subtitle,
+                bannerDur
+              );
+            } else {
+              void showTitleTemplate(
+                'nowPlaying',
+                v3Titles.nowPlaying,
+                headline,
+                subtitle,
+                bannerDur
+              );
+            }
           }
 
           // 2. "A continuación" once before the end of the program when there is a following block
           if (
-            v3Titles.upNext.enabled &&
+            upNextEnabled &&
             following &&
             upNextShownForBlockIdRef.current !== activeBlk.id &&
             remainingBlockSec <= v3Titles.upNextLeadSec &&
@@ -2471,17 +2576,25 @@ export function usePlayoutEngine({
               v3Titles.showMusicFiller && nextIsMusic
                 ? v3Titles.musicFillerLabel || 'Espacio Musical'
                 : cleanDisplayTitle(following.title) || following.title;
-            const safeDur = Math.max(
-              2,
-              Math.min(v3Titles.upNext.durationSec, remainingBlockSec - 1)
-            );
-            void showTitleTemplate(
-              'upNext',
-              v3Titles.upNext,
-              nextHeadline,
-              following.startTime.slice(0, 5),
-              safeDur
-            );
+            const safeDur = Math.max(2, Math.min(upNextDur, remainingBlockSec - 1));
+            if (isBrowserMode) {
+              void showBrowserBanner(
+                v3Titles.browserBanner,
+                'next',
+                'A CONTINUACIÓN',
+                nextHeadline,
+                following.startTime.slice(0, 5),
+                safeDur
+              );
+            } else {
+              void showTitleTemplate(
+                'upNext',
+                v3Titles.upNext,
+                nextHeadline,
+                following.startTime.slice(0, 5),
+                safeDur
+              );
+            }
           }
         }
       }
@@ -2600,6 +2713,7 @@ export function usePlayoutEngine({
     resumeInterruptedProgram,
     scheduleDays,
     seriesList,
+    showBrowserBanner,
     showTitleTemplate,
     takeBlockOnAir,
     triggerAdBreak,

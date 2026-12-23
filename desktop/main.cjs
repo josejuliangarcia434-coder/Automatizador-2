@@ -13,6 +13,146 @@ const authorizedMediaFiles = new Set();
 const authorizedMediaDirs = new Set();
 let bridgeServerStatus = { ok: false, port: VMIX_BRIDGE_PORT, error: null };
 let crashRecoveryTimestamps = [];
+let currentBannerState = {
+  visible: false,
+  mode: 'now',
+  label: 'ESTÁS VIENDO',
+  title: '',
+  sub: '',
+  position: 'bottom-left',
+  updatedAt: 0,
+};
+
+function sanitizeBannerState(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const mode = src.mode === 'music' || src.mode === 'next' ? src.mode : 'now';
+  const position =
+    src.position === 'bottom-right' || src.position === 'top-left' || src.position === 'top-right'
+      ? src.position
+      : 'bottom-left';
+  return {
+    visible: Boolean(src.visible),
+    mode,
+    label: String(src.label || (mode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).slice(0, 60),
+    title: String(src.title || '').slice(0, 140),
+    sub: String(src.sub || '').slice(0, 120),
+    position,
+    updatedAt: Date.now(),
+  };
+}
+
+function buildStandaloneBannerHtml() {
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>CanalFlow Banner</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent !important; overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    user-select: none; pointer-events: none;
+  }
+  #wrap {
+    position: fixed;
+    max-width: 1100px;
+    opacity: 0;
+    transform: translateY(24px);
+    transition: opacity 0.45s cubic-bezier(.16,1,.3,1), transform 0.45s cubic-bezier(.16,1,.3,1);
+  }
+  #wrap.visible { opacity: 1; transform: translateY(0); }
+  #wrap.pos-bottom-left { bottom: 82px; left: 74px; }
+  #wrap.pos-bottom-right { bottom: 82px; right: 74px; }
+  #wrap.pos-top-left { top: 72px; left: 74px; }
+  #wrap.pos-top-right { top: 72px; right: 74px; }
+  .card {
+    display: flex; align-items: stretch;
+    background: rgba(11, 15, 23, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 12px;
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.62);
+    overflow: hidden;
+    min-width: 320px;
+  }
+  .bar { width: 10px; flex-shrink: 0; background: linear-gradient(180deg, #fbbf24, #d97706); }
+  .content { padding: 16px 32px 18px 26px; display: flex; flex-direction: column; justify-content: center; }
+  .meta { display: flex; align-items: center; gap: 10px; margin-bottom: 5px; }
+  .dot { width: 10px; height: 10px; border-radius: 999px; background: #ef4444; flex-shrink: 0; }
+  .label { font-size: 18px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #fbbf24; }
+  .title { font-size: 36px; line-height: 1.15; font-weight: 800; color: #ffffff; max-width: 980px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 21px; line-height: 1.25; font-weight: 500; color: #cbd5e1; margin-top: 3px; max-width: 980px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #wrap.mode-music .bar { background: linear-gradient(180deg, #34d399, #0d9488); }
+  #wrap.mode-music .dot { background: #34d399; }
+  #wrap.mode-music .label { color: #34d399; }
+  #wrap.mode-next .bar { background: linear-gradient(180deg, #38bdf8, #0284c7); }
+  #wrap.mode-next .dot { background: #38bdf8; border-radius: 2px; }
+  #wrap.mode-next .label { color: #38bdf8; }
+  #wrap.mode-next .sub { color: #fcd34d; font-weight: 700; }
+</style>
+</head>
+<body>
+  <div id="wrap" class="pos-bottom-left mode-now">
+    <div class="card">
+      <div class="bar"></div>
+      <div class="content">
+        <div class="meta">
+          <span class="dot"></span>
+          <span id="label" class="label">ESTÁS VIENDO</span>
+        </div>
+        <div id="title" class="title"></div>
+        <div id="sub" class="sub"></div>
+      </div>
+    </div>
+  </div>
+<script>
+  (function () {
+    var wrap = document.getElementById('wrap');
+    var elLabel = document.getElementById('label');
+    var elTitle = document.getElementById('title');
+    var elSub = document.getElementById('sub');
+    var validModes = { now: 1, music: 1, next: 1 };
+    var validPos = { 'bottom-left': 1, 'bottom-right': 1, 'top-left': 1, 'top-right': 1 };
+
+    function render(state) {
+      var mode = validModes[state.mode] ? state.mode : 'now';
+      var pos = validPos[state.position] ? state.position : 'bottom-left';
+      var title = String(state.title || '').trim();
+      var sub = String(state.sub || '').trim();
+      var label = String(state.label || (mode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).trim();
+      elLabel.textContent = label;
+      elTitle.textContent = title;
+      elSub.textContent = sub;
+      elSub.style.display = sub ? 'block' : 'none';
+      wrap.className = 'pos-' + pos + ' mode-' + mode + (state.visible && title ? ' visible' : '');
+    }
+
+    var sp = new URLSearchParams(window.location.search);
+    if (sp.has('title')) {
+      render({
+        visible: sp.get('show') !== '0',
+        mode: sp.get('mode') || 'now',
+        position: sp.get('pos') || 'bottom-left',
+        label: sp.get('label') || '',
+        title: sp.get('title') || '',
+        sub: sp.get('sub') || ''
+      });
+    }
+
+    function poll() {
+      fetch('/api/banner', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) { if (data) render(data); })
+        .catch(function () {});
+    }
+    poll();
+    setInterval(poll, 300);
+  })();
+</script>
+</body>
+</html>`;
+}
 
 function normalizeAbsPath(p) {
   return path.resolve(String(p || '').trim());
@@ -220,6 +360,8 @@ async function performVmixShutdownCleanup(state) {
     return;
   }
 
+  currentBannerState = { ...currentBannerState, visible: false, updatedAt: Date.now() };
+
   // 1. Hide logo & both title overlay channels (1..8 deduplicated)
   const overlayChannels = Array.from(
     new Set(
@@ -376,6 +518,56 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
   if (pathname === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
+    return true;
+  }
+
+  if (pathname === '/banner') {
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(buildStandaloneBannerHtml());
+    return true;
+  }
+
+  if (pathname === '/api/banner') {
+    if (req.method === 'POST') {
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 8192) break;
+        chunks.push(chunk);
+      }
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        currentBannerState = sanitizeBannerState(body);
+      } catch {
+        // Ignore malformed body
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify(currentBannerState));
+    return true;
+  }
+
+  if (pathname === '/api/banner/set') {
+    currentBannerState = sanitizeBannerState({
+      visible: reqUrl.searchParams.get('show') !== '0',
+      mode: reqUrl.searchParams.get('mode') || 'now',
+      label: reqUrl.searchParams.get('label') || '',
+      title: reqUrl.searchParams.get('title') || '',
+      sub: reqUrl.searchParams.get('sub') || '',
+      position: reqUrl.searchParams.get('pos') || 'bottom-left',
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify({ ok: true, state: currentBannerState }));
     return true;
   }
 

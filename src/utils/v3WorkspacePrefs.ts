@@ -63,7 +63,19 @@ export interface VmixTitleSlotConfig {
   durationSec: number;
 }
 
+export type VmixBannerPosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+
+export interface VmixBrowserBannerConfig {
+  enabled: boolean;
+  inputNumber: number;
+  overlayChannel: number;
+  durationSec: number;
+  position: VmixBannerPosition;
+}
+
 export interface VmixTitleTemplatesConfig {
+  mode: 'browser' | 'xaml';
+  browserBanner: VmixBrowserBannerConfig;
   nowPlaying: VmixTitleSlotConfig;
   upNext: VmixTitleSlotConfig;
   nowPlayingDelaySec: number;
@@ -110,6 +122,14 @@ export const DEFAULT_AUDIO_CATEGORY_PRESETS: AudioCategoryPresets = {
 };
 
 export const DEFAULT_TITLE_TEMPLATES_CONFIG: VmixTitleTemplatesConfig = {
+  mode: 'browser',
+  browserBanner: {
+    enabled: false,
+    inputNumber: 5,
+    overlayChannel: 2,
+    durationSec: 12,
+    position: 'bottom-left',
+  },
   nowPlaying: {
     enabled: false,
     inputNumber: 2,
@@ -153,6 +173,26 @@ function sanitizeTitleSlot(
   };
 }
 
+function sanitizeBrowserBanner(
+  raw: Partial<VmixBrowserBannerConfig> | undefined
+): VmixBrowserBannerConfig {
+  const fb = DEFAULT_TITLE_TEMPLATES_CONFIG.browserBanner;
+  const inp = Number(raw?.inputNumber);
+  const ch = Number(raw?.overlayChannel);
+  const dur = Number(raw?.durationSec);
+  const pos: VmixBannerPosition =
+    raw?.position === 'bottom-right' || raw?.position === 'top-left' || raw?.position === 'top-right'
+      ? raw.position
+      : 'bottom-left';
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : fb.enabled,
+    inputNumber: Number.isFinite(inp) ? Math.max(1, Math.min(200, Math.round(inp))) : fb.inputNumber,
+    overlayChannel: Number.isFinite(ch) ? Math.max(1, Math.min(8, Math.round(ch))) : fb.overlayChannel,
+    durationSec: Number.isFinite(dur) ? Math.max(3, Math.min(60, Math.round(dur))) : fb.durationSec,
+    position: pos,
+  };
+}
+
 function sanitizeTitleTemplates(
   raw: Partial<VmixTitleTemplatesConfig> | undefined
 ): VmixTitleTemplatesConfig {
@@ -164,6 +204,8 @@ function sanitizeTitleTemplates(
       ? raw.musicFillerLabel.trim().slice(0, 60)
       : DEFAULT_TITLE_TEMPLATES_CONFIG.musicFillerLabel;
   return {
+    mode: raw?.mode === 'xaml' ? 'xaml' : 'browser',
+    browserBanner: sanitizeBrowserBanner(raw?.browserBanner),
     nowPlaying: sanitizeTitleSlot(raw?.nowPlaying, DEFAULT_TITLE_TEMPLATES_CONFIG.nowPlaying),
     upNext: sanitizeTitleSlot(raw?.upNext, DEFAULT_TITLE_TEMPLATES_CONFIG.upNext),
     nowPlayingDelaySec: Number.isFinite(delay)

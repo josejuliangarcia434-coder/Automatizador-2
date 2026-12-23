@@ -3,6 +3,7 @@ import { Cloud, HardDrive, KeyRound, LogOut, Menu, Search, X } from 'lucide-reac
 import { AdsManagerView } from './components/AdsManagerView';
 import { AsRunLogView } from './components/AsRunLogView';
 import { AutoSchedulerView } from './components/AutoSchedulerView';
+import { BannerOverlayPage } from './components/BannerOverlayPage';
 import { CleanupAuditView } from './components/CleanupAuditView';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -1000,9 +1001,18 @@ function BroadcastWorkspace() {
 }
 
 export default function App() {
-  const isRemoteMode =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('remote') === '1';
+  const searchParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const isBannerMode = searchParams?.get('banner') === '1';
+  const isRemoteMode = searchParams?.get('remote') === '1';
+
+  if (isBannerMode) {
+    return (
+      <ErrorBoundary>
+        <BannerOverlayPage />
+      </ErrorBoundary>
+    );
+  }
 
   if (isRemoteMode) {
     return (

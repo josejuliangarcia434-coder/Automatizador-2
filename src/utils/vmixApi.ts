@@ -81,7 +81,7 @@ export async function fetchVmixStatus(config: VmixConfig): Promise<VmixStatusRes
           name: (tEl.getAttribute('name') || '').trim(),
           value: (tEl.textContent || '').trim(),
         }))
-        .filter((f) => Boolean(f.name));
+        .filter((f) => Boolean(f.name) || Number.isFinite(f.index));
 
       return {
         key: el.getAttribute('key') || '',
@@ -733,6 +733,214 @@ export async function setVmixTitleText(
   return primary;
 }
 
+function matchTitleField(
+  fields: VmixTitleField[],
+  preferred: string,
+  kind: 'title' | 'subtitle',
+  excludeIndex?: number
+): VmixTitleField | undefined {
+  const candidates = fields.filter((f) => f.index !== excludeIndex);
+  if (candidates.length === 0) return undefined;
+
+  const pref = preferred.trim().toLowerCase();
+  if (pref) {
+    const prefBase = pref.endsWith('.text') ? pref.slice(0, -5) : pref;
+    const exact = candidates.find((f) => {
+      const fn = f.name.toLowerCase();
+      const fnBase = fn.endsWith('.text') ? fn.slice(0, -5) : fn;
+      return fn === pref || fnBase === prefBase;
+    });
+    if (exact) return exact;
+  }
+
+  const re =
+    kind === 'title'
+      ? /titulo|title|headline|programa|nombre|name/i
+      : /subtitulo|subtitle|hora|time|description|desc|detalle|linea2|line2/i;
+  const byName = candidates.find(
+    (f) => f.name && re.test(f.name) && !/etiqueta|label|badge/i.test(f.name)
+  );
+  if (byName) return byName;
+
+  if (kind === 'title') {
+    // Avoid index 0 when a 3-field title has Etiqueta / Titulo / Subtitulo
+    if (candidates.length >= 3) {
+      return candidates.find((f) => f.index === 1) || candidates[1];
+    }
+    return (
+      candidates.find((f) => !/etiqueta|label/i.test(f.name)) ||
+      candidates[0]
+    );
+  }
+
+  if (fields.length >= 3) {
+    return candidates.find((f) => f.index === 2) || candidates[candidates.length - 1];
+  }
+  return candidates.find((f) => !/etiqueta|label/i.test(f.name));
+}
+
+export interface ApplyVmixTitleTextsResult {
+  ok: boolean;
+  targetRef: string;
+  inputFound: boolean;
+  detectedFieldsCount: number;
+  titleUsed?: string;
+  subtitleUsed?: string;
+  titleOk: boolean;
+  subtitleOk: boolean;
+  detail: string;
+  inputs?: VmixInputInfo[];
+  titleFieldVerified?: boolean;
+}
+
+/**
+ * Resolves the real <text> fields reported by vMix XML for a Title/XAML/GT input
+ * (since vMix returns HTTP 200 even when SetText SelectedName does not match),
+ * then updates headline and subtitle using the exact field name or index.
+ */
+export async function applyVmixTitleTexts(
+  config: VmixConfig,
+  inputRef: number | string,
+  opts: {
+    preferredTitleField: string;
+    preferredSubtitleField: string;
+    headline: string;
+    subtitle: string;
+    knownInputs?: VmixInputInfo[];
+    verifyAfterWrite?: boolean;
+  }
+): Promise<ApplyVmixTitleTextsResult> {
+  const refStr = String(inputRef).trim();
+
+  if (config.connectionMode === 'simulator') {
+    const tField = opts.preferredTitleField.trim() || 'Titulo.Text';
+    const sField = opts.preferredSubtitleField.trim() || 'Subtitulo.Text';
+    const tRes = await setVmixTitleText(config, refStr, tField, opts.headline, 1);
+    const sRes = await setVmixTitleText(config, refStr, sField, opts.subtitle, 2);
+    return {
+      ok: tRes.ok && sRes.ok,
+      targetRef: refStr,
+      inputFound: true,
+      detectedFieldsCount: 2,
+      titleUsed: tField,
+      subtitleUsed: sField,
+      titleOk: tRes.ok,
+      subtitleOk: sRes.ok,
+      detail: `Simulado: ${tField}="${opts.headline}"`,
+    };
+  }
+
+  let inputs = opts.knownInputs || [];
+  let matchedInput = inputs.find(
+    (i) => String(i.number) === refStr || (i.key && i.key.toLowerCase() === refStr.toLowerCase())
+  );
+
+  // Refresh XML status if input or its textFields are not yet known
+  if (!matchedInput || !matchedInput.textFields || matchedInput.textFields.length === 0) {
+    const status = await fetchVmixStatus(config);
+    if (status.connected) {
+      inputs = status.inputs;
+      matchedInput = inputs.find(
+        (i) => String(i.number) === refStr || (i.key && i.key.toLowerCase() === refStr.toLowerCase())
+      );
+    }
+  }
+
+  const targetRef = matchedInput?.key || refStr;
+  const fields = matchedInput?.textFields || [];
+
+  const titleFieldObj = matchTitleField(fields, opts.preferredTitleField, 'title');
+  const subtitleFieldObj = matchTitleField(
+    fields,
+    opts.preferredSubtitleField,
+    'subtitle',
+    titleFieldObj?.index
+  );
+
+  const sendField = async (
+    fieldObj: VmixTitleField | undefined,
+    fallbackName: string,
+    fallbackIdx: number,
+    value: string
+  ): Promise<{ ok: boolean; used: string; detail: string }> => {
+    if (fieldObj) {
+      if (fieldObj.name) {
+        const byName = await sendVmixCommand(config, 'SetText', {
+          Input: targetRef,
+          SelectedName: fieldObj.name,
+          Value: value,
+        });
+        if (byName.ok) return { ok: true, used: fieldObj.name, detail: byName.detail };
+      }
+      const byIdx = await sendVmixCommand(config, 'SetText', {
+        Input: targetRef,
+        SelectedIndex: fieldObj.index,
+        Value: value,
+      });
+      return {
+        ok: byIdx.ok,
+        used: `index:${fieldObj.index}`,
+        detail: byIdx.detail,
+      };
+    }
+
+    // Input had no listed <text> fields in XML: still try best-effort name & index
+    const nameToTry = fallbackName.trim() || (fallbackIdx === 1 ? 'Titulo.Text' : 'Subtitulo.Text');
+    const res = await setVmixTitleText(config, targetRef, nameToTry, value, fallbackIdx);
+    return { ok: res.ok, used: nameToTry, detail: res.detail };
+  };
+
+  const tOut = await sendField(
+    titleFieldObj,
+    opts.preferredTitleField,
+    1,
+    opts.headline
+  );
+  const sOut =
+    opts.subtitle !== undefined && (subtitleFieldObj || opts.preferredSubtitleField.trim() || fields.length >= 2)
+      ? await sendField(subtitleFieldObj, opts.preferredSubtitleField, 2, opts.subtitle)
+      : { ok: true, used: '', detail: 'Sin campo subtítulo' };
+
+  let titleFieldVerified: boolean | undefined;
+  let updatedInputs = inputs;
+  if (opts.verifyAfterWrite && matchedInput) {
+    await sleep(110);
+    const verifyStatus = await fetchVmixStatus(config);
+    if (verifyStatus.connected) {
+      updatedInputs = verifyStatus.inputs;
+      const vInp = verifyStatus.inputs.find(
+        (i) => i.key === matchedInput?.key || String(i.number) === refStr
+      );
+      if (vInp?.textFields && vInp.textFields.length > 0) {
+        const expected = opts.headline.trim().toLowerCase();
+        titleFieldVerified = vInp.textFields.some(
+          (f) => f.value.trim().toLowerCase() === expected
+        );
+      }
+    }
+  }
+
+  return {
+    ok: tOut.ok && sOut.ok,
+    targetRef,
+    inputFound: Boolean(matchedInput),
+    detectedFieldsCount: fields.length,
+    titleUsed: tOut.used,
+    subtitleUsed: sOut.used || undefined,
+    titleOk: tOut.ok,
+    subtitleOk: sOut.ok,
+    detail: !matchedInput
+      ? `No se encontró el Input #${refStr} en vMix.`
+      : fields.length === 0
+      ? `Input #${matchedInput.number} (${matchedInput.type}) no expone campos de texto editables en vMix.`
+      : titleFieldVerified === false
+      ? `Se envió "${opts.headline}" a ${tOut.used}, pero vMix sigue mostrando otro texto.`
+      : `Texto actualizado (${tOut.used}${sOut.used ? `, ${sOut.used}` : ''}).`,
+    inputs: updatedInputs,
+    titleFieldVerified,
+  };
+}
+
 /**
  * Adds a Web Browser Input directly inside vMix pointing at the transparent
  * overlay URL and returns the newly assigned input number.
@@ -870,6 +1078,99 @@ export async function reloadVmixBrowserInput(
   });
 }
 
+export interface BannerStatePayload {
+  visible: boolean;
+  mode: 'now' | 'music' | 'next';
+  label: string;
+  title: string;
+  sub: string;
+  position: 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+}
+
+/**
+ * Returns the persistent URL for vMix's single transparent Web Browser Input.
+ * In bridge mode (Electron .exe or vmix-bridge.mjs) it points to the instant,
+ * offline local bridge endpoint (/banner). In direct web mode it points to ?banner=1.
+ */
+export function getVmixBannerUrl(config: VmixConfig): string {
+  if (config.connectionMode === 'bridge') {
+    const base = (config.bridgeUrl || 'http://127.0.0.1:8090').replace(/\/+$/, '');
+    return `${base}/banner`;
+  }
+  if (typeof window !== 'undefined') {
+    const cleanPath = window.location.pathname || '/';
+    return `${window.location.origin}${cleanPath}?banner=1`;
+  }
+  return 'http://127.0.0.1:8090/banner';
+}
+
+/**
+ * Updates the transparent Web Browser banner instantaneously with zero flicker
+ * via the local bridge API, or falls back to BrowserNavigate in direct mode.
+ */
+export async function pushVmixBannerState(
+  config: VmixConfig,
+  inputRef: number | string,
+  payload: BannerStatePayload
+): Promise<{ ok: boolean; detail: string }> {
+  if (config.connectionMode === 'simulator') {
+    return {
+      ok: true,
+      detail: payload.visible
+        ? `Banner simulado: ${payload.label} — ${payload.title}`
+        : 'Banner simulado: oculto',
+    };
+  }
+
+  if (config.connectionMode === 'bridge') {
+    const base = (config.bridgeUrl || 'http://127.0.0.1:8090').replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${base}/api/banner`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(2500),
+      });
+      if (res.ok) {
+        return {
+          ok: true,
+          detail: payload.visible
+            ? `Banner actualizado: ${payload.label} — ${payload.title}`
+            : 'Banner ocultado',
+        };
+      }
+      return {
+        ok: false,
+        detail: `El puente local no respondió /api/banner (HTTP ${res.status}). Actualiza vmix-bridge.mjs o recompila la app.`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        detail:
+          err instanceof Error
+            ? `Puente local inaccesible para el banner: ${err.message}`
+            : 'Puente local inaccesible para el banner',
+      };
+    }
+  }
+
+  // Direct web mode fallback: encode state in ?banner=1 query params via BrowserNavigate
+  const base = getVmixBannerUrl(config);
+  const sep = base.includes('?') ? '&' : '?';
+  const params = new URLSearchParams({
+    show: payload.visible ? '1' : '0',
+    mode: payload.mode,
+    pos: payload.position,
+    label: payload.label,
+    title: payload.title,
+    sub: payload.sub,
+  });
+  return sendVmixCommand(config, 'BrowserNavigate', {
+    Input: String(inputRef),
+    Value: `${base}${sep}${params.toString()}`,
+  });
+}
+
 /**
  * Generates a Windows startup batch script (.bat) for operators running via
  * web browser + vmix-bridge.mjs so vMix, the bridge, and CanalFlow start on boot.
@@ -901,6 +1202,56 @@ export function generateVmixBridgeScript(): string {
 import http from 'node:http';
 
 const BRIDGE_PORT = 8090;
+
+let bannerState = {
+  visible: false,
+  mode: 'now',
+  label: 'ESTÁS VIENDO',
+  title: '',
+  sub: '',
+  position: 'bottom-left',
+  updatedAt: 0,
+};
+
+function sanitizeBanner(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const mode = src.mode === 'music' || src.mode === 'next' ? src.mode : 'now';
+  const position =
+    src.position === 'bottom-right' || src.position === 'top-left' || src.position === 'top-right'
+      ? src.position
+      : 'bottom-left';
+  return {
+    visible: Boolean(src.visible),
+    mode,
+    label: String(src.label || (mode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).slice(0, 60),
+    title: String(src.title || '').slice(0, 140),
+    sub: String(src.sub || '').slice(0, 120),
+    position,
+    updatedAt: Date.now(),
+  };
+}
+
+const BANNER_HTML = \`<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8" /><title>CanalFlow Banner</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;overflow:hidden;font-family:"Segoe UI",system-ui,sans-serif;user-select:none;pointer-events:none}
+  #wrap{position:fixed;max-width:1100px;opacity:0;transform:translateY(24px);transition:opacity .45s cubic-bezier(.16,1,.3,1),transform .45s cubic-bezier(.16,1,.3,1)}
+  #wrap.visible{opacity:1;transform:translateY(0)}
+  #wrap.pos-bottom-left{bottom:82px;left:74px}#wrap.pos-bottom-right{bottom:82px;right:74px}#wrap.pos-top-left{top:72px;left:74px}#wrap.pos-top-right{top:72px;right:74px}
+  .card{display:flex;align-items:stretch;background:rgba(11,15,23,.92);border:1px solid rgba(255,255,255,.22);border-radius:12px;box-shadow:0 14px 38px rgba(0,0,0,.62);overflow:hidden;min-width:320px}
+  .bar{width:10px;flex-shrink:0;background:linear-gradient(180deg,#fbbf24,#d97706)}
+  .content{padding:16px 32px 18px 26px;display:flex;flex-direction:column;justify-content:center}
+  .meta{display:flex;align-items:center;gap:10px;margin-bottom:5px}
+  .dot{width:10px;height:10px;border-radius:999px;background:#ef4444;flex-shrink:0}
+  .label{font-size:18px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#fbbf24}
+  .title{font-size:36px;line-height:1.15;font-weight:800;color:#fff;max-width:980px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub{font-size:21px;line-height:1.25;font-weight:500;color:#cbd5e1;margin-top:3px;max-width:980px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #wrap.mode-music .bar{background:linear-gradient(180deg,#34d399,#0d9488)}#wrap.mode-music .dot{background:#34d399}#wrap.mode-music .label{color:#34d399}
+  #wrap.mode-next .bar{background:linear-gradient(180deg,#38bdf8,#0284c7)}#wrap.mode-next .dot{background:#38bdf8;border-radius:2px}#wrap.mode-next .label{color:#38bdf8}#wrap.mode-next .sub{color:#fcd34d;font-weight:700}
+</style></head><body>
+<div id="wrap" class="pos-bottom-left mode-now"><div class="card"><div class="bar"></div><div class="content"><div class="meta"><span class="dot"></span><span id="label" class="label">ESTÁS VIENDO</span></div><div id="title" class="title"></div><div id="sub" class="sub"></div></div></div></div>
+<script>(function(){var w=document.getElementById('wrap'),l=document.getElementById('label'),t=document.getElementById('title'),s=document.getElementById('sub'),vm={now:1,music:1,next:1},vp={'bottom-left':1,'bottom-right':1,'top-left':1,'top-right':1};function r(d){var m=vm[d.mode]?d.mode:'now',p=vp[d.position]?d.position:'bottom-left',tt=String(d.title||'').trim(),ss=String(d.sub||'').trim();l.textContent=String(d.label||(m==='next'?'A CONTINUACIÓN':'ESTÁS VIENDO')).trim();t.textContent=tt;s.textContent=ss;s.style.display=ss?'block':'none';w.className='pos-'+p+' mode-'+m+(d.visible&&tt?' visible':'')}function poll(){fetch('/api/banner',{cache:'no-store'}).then(function(x){return x.ok?x.json():null}).then(function(d){if(d)r(d)}).catch(function(){})}poll();setInterval(poll,300)})();</script>
+</body></html>\`;
 
 function decodeXml(text) {
   return String(text || '')
@@ -955,6 +1306,37 @@ const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', \`http://127.0.0.1:\${BRIDGE_PORT}\`);
     const pathname = reqUrl.pathname;
+
+    if (pathname === '/banner') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(BANNER_HTML);
+      return;
+    }
+
+    if (pathname === '/api/banner') {
+      if (req.method === 'POST') {
+        const chunks = [];
+        for await (const chunk of req) { chunks.push(chunk); }
+        try { bannerState = sanitizeBanner(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch {}
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(bannerState));
+      return;
+    }
+
+    if (pathname === '/api/banner/set') {
+      bannerState = sanitizeBanner({
+        visible: reqUrl.searchParams.get('show') !== '0',
+        mode: reqUrl.searchParams.get('mode') || 'now',
+        label: reqUrl.searchParams.get('label') || '',
+        title: reqUrl.searchParams.get('title') || '',
+        sub: reqUrl.searchParams.get('sub') || '',
+        position: reqUrl.searchParams.get('pos') || 'bottom-left',
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, state: bannerState }));
+      return;
+    }
 
     // Local RSS proxy (zero CORS issues for Catholic news feeds)
     if (pathname === '/api/rss') {
