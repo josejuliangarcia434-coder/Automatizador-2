@@ -131,6 +131,25 @@
   #lt.mode-next .lt-label { color: #38bdf8; }
   #lt.mode-next .lt-sub { color: #fcd34d; font-weight: 700; }
 
+  #lt.mode-live .lt-bar { background: #ef4444; }
+  #lt.mode-live .lt-dot { background: #ef4444; animation: cf-pulse 1.2s ease-in-out infinite; }
+  #lt.mode-live .lt-label { color: #f87171; }
+
+  #lt.mode-prayer .lt-bar { background: linear-gradient(180deg, #fde047, #ca8a04); }
+  #lt.mode-prayer .lt-dot { background: #fde047; }
+  #lt.mode-prayer .lt-label { color: #fde047; }
+  #lt.mode-prayer .lt-sub { color: #fef08a; }
+
+  #lt.mode-alert .lt-bar { background: #e11d48; }
+  #lt.mode-alert .lt-dot { background: #fb7185; border-radius: 2px; animation: cf-pulse 0.8s ease-in-out infinite; }
+  #lt.mode-alert .lt-label { color: #fda4af; }
+  #lt.mode-alert .lt-card { border-color: rgba(244, 63, 94, 0.55); }
+
+  @keyframes cf-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+  }
+
   /* ---------- 2. INDEPENDENT CLOCK & WEATHER ---------- */
   .float-widget {
     position: absolute;
@@ -206,12 +225,49 @@
     gap: 12px;
   }
   .weather-icon {
-    width: 30px;
-    height: 30px;
+    width: 44px;
+    height: 44px;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+  }
+  .weather-icon svg { overflow: visible; }
+  .wx-spin { transform-box: fill-box; transform-origin: center; animation: cf-wx-spin 12s linear infinite; }
+  .wx-drift { animation: cf-wx-drift 4.5s ease-in-out infinite; }
+  .wx-drift-slow { animation: cf-wx-drift 6.5s ease-in-out infinite reverse; }
+  .wx-drop-1 { animation: cf-wx-rain 1.1s linear infinite; }
+  .wx-drop-2 { animation: cf-wx-rain 1.1s linear 0.35s infinite; }
+  .wx-drop-3 { animation: cf-wx-rain 1.1s linear 0.7s infinite; }
+  .wx-snow-1 { animation: cf-wx-snow 2.6s ease-in-out infinite; }
+  .wx-snow-2 { animation: cf-wx-snow 2.6s ease-in-out 0.85s infinite; }
+  .wx-snow-3 { animation: cf-wx-snow 2.6s ease-in-out 1.7s infinite; }
+  .wx-flash { animation: cf-wx-flash 2.8s ease-in-out infinite; }
+  .wx-fog-1 { animation: cf-wx-drift 4s ease-in-out infinite; }
+  .wx-fog-2 { animation: cf-wx-drift 4.8s ease-in-out infinite reverse; }
+  @keyframes cf-wx-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  @keyframes cf-wx-drift {
+    0%, 100% { transform: translate3d(-1.5px, 0, 0); }
+    50% { transform: translate3d(1.8px, 0, 0); }
+  }
+  @keyframes cf-wx-rain {
+    0% { opacity: 0; transform: translate3d(0, -1px, 0); }
+    25% { opacity: 1; }
+    100% { opacity: 0; transform: translate3d(-2px, 8px, 0); }
+  }
+  @keyframes cf-wx-snow {
+    0% { opacity: 0; transform: translate3d(-1px, -1px, 0); }
+    30% { opacity: 1; }
+    70% { opacity: 1; transform: translate3d(1.8px, 4px, 0); }
+    100% { opacity: 0; transform: translate3d(-0.5px, 8px, 0); }
+  }
+  @keyframes cf-wx-flash {
+    0%, 62%, 70%, 100% { opacity: 0.12; }
+    64%, 68% { opacity: 1; }
+    66% { opacity: 0.25; }
   }
   .weather-text {
     display: flex;
@@ -435,7 +491,8 @@
   var weatherData = null;
 
   var validPos = { 'bottom-left': 1, 'bottom-right': 1, 'top-left': 1, 'top-right': 1 };
-  var validModes = { now: 1, music: 1, next: 1 };
+  var validModes = { now: 1, music: 1, next: 1, live: 1, prayer: 1, alert: 1 };
+  var lastWeatherKind = '';
   var DAYS_ES = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
   var MONTHS_ES = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
 
@@ -484,47 +541,146 @@
 
   function weatherLabelEs(code) {
     if (code === 0) return 'Despejado';
-    if (code <= 3) return 'Nublado';
+    if (code === 1 || code === 2) return 'Parc. nublado';
+    if (code === 3) return 'Nublado';
     if (code === 45 || code === 48) return 'Neblina';
     if (code >= 51 && code <= 67) return 'Lluvia';
     if (code >= 71 && code <= 77) return 'Nieve';
     if (code >= 80 && code <= 82) return 'Chubascos';
+    if (code >= 85 && code <= 86) return 'Nieve';
     if (code >= 95) return 'Tormenta';
     return 'Clima';
   }
 
+  function weatherKind(code) {
+    if (code === 0) return 'sun';
+    if (code === 1 || code === 2) return 'partly';
+    if (code === 3) return 'cloud';
+    if (code === 45 || code === 48) return 'fog';
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 'rain';
+    if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) return 'snow';
+    if (code >= 95) return 'storm';
+    return 'cloud';
+  }
+
+  function svgEl(ns, tag, attrs) {
+    var el = document.createElementNS(ns, tag);
+    for (var k in attrs) el.setAttribute(k, String(attrs[k]));
+    return el;
+  }
+
   function setWeatherSvg(code) {
-    // Simple safe inline SVG icon (no innerHTML with dynamic data)
+    var kind = weatherKind(code);
+    if (kind === lastWeatherKind && elWeatherIcon.firstChild) return;
+    lastWeatherKind = kind;
     while (elWeatherIcon.firstChild) elWeatherIcon.removeChild(elWeatherIcon.firstChild);
     var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '28');
-    svg.setAttribute('height', '28');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', code === 0 ? '#fbbf24' : code >= 51 ? '#38bdf8' : '#e2e8f0');
-    svg.setAttribute('stroke-width', '2');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    if (code === 0) {
-      var c = document.createElementNS(ns, 'circle');
-      c.setAttribute('cx', '12'); c.setAttribute('cy', '12'); c.setAttribute('r', '5');
-      svg.appendChild(c);
-    } else {
-      var p = document.createElementNS(ns, 'path');
-      p.setAttribute('d', 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z');
-      svg.appendChild(p);
+    var svg = svgEl(ns, 'svg', { viewBox: '0 0 36 36', width: 42, height: 42, fill: 'none' });
+
+    if (kind === 'sun' || kind === 'partly') {
+      var sunG = svgEl(ns, 'g', { class: 'wx-spin' });
+      var cx = kind === 'sun' ? 18 : 22;
+      var cy = kind === 'sun' ? 18 : 13;
+      var r = kind === 'sun' ? 6.5 : 4.5;
+      var r1 = r + 3;
+      var r2 = r + 6;
+      for (var i = 0; i < 8; i++) {
+        var ang = (i * Math.PI) / 4;
+        sunG.appendChild(svgEl(ns, 'line', {
+          x1: (cx + Math.cos(ang) * r1).toFixed(1),
+          y1: (cy + Math.sin(ang) * r1).toFixed(1),
+          x2: (cx + Math.cos(ang) * r2).toFixed(1),
+          y2: (cy + Math.sin(ang) * r2).toFixed(1),
+          stroke: '#fbbf24',
+          'stroke-width': 2.2,
+          'stroke-linecap': 'round'
+        }));
+      }
+      sunG.appendChild(svgEl(ns, 'circle', { cx: cx, cy: cy, r: r, fill: '#fbbf24' }));
+      svg.appendChild(sunG);
     }
+
+    if (kind === 'cloud') {
+      var backCloud = svgEl(ns, 'path', {
+        d: 'M24 18h-1.1A5.2 5.2 0 0 0 13 15.6a4 4 0 0 0-3.2 4.3A3.5 3.5 0 0 0 13.2 23H24a3 3 0 0 0 0-6Z',
+        fill: '#94a3b8',
+        opacity: '0.65',
+        class: 'wx-drift-slow'
+      });
+      svg.appendChild(backCloud);
+    }
+
+    if (kind === 'partly' || kind === 'cloud' || kind === 'rain' || kind === 'snow' || kind === 'storm') {
+      var cloudFill = kind === 'storm' ? '#64748b' : kind === 'rain' ? '#cbd5e1' : '#f1f5f9';
+      var cloudY = kind === 'partly' || kind === 'cloud' ? 2 : -1;
+      var cloudPath = svgEl(ns, 'path', {
+        d: 'M25.5 ' + (23 + cloudY) + 'H11a4.5 4.5 0 0 1-.8-8.9A6 6 0 0 1 21.8 12.6a4.8 4.8 0 0 1 3.7 10.4Z',
+        fill: cloudFill,
+        class: 'wx-drift'
+      });
+      svg.appendChild(cloudPath);
+    }
+
+    if (kind === 'fog') {
+      svg.appendChild(svgEl(ns, 'line', { x1: 6, y1: 12, x2: 28, y2: 12, stroke: '#cbd5e1', 'stroke-width': 2.6, 'stroke-linecap': 'round', class: 'wx-fog-1' }));
+      svg.appendChild(svgEl(ns, 'line', { x1: 8, y1: 19, x2: 30, y2: 19, stroke: '#94a3b8', 'stroke-width': 2.6, 'stroke-linecap': 'round', class: 'wx-fog-2' }));
+      svg.appendChild(svgEl(ns, 'line', { x1: 5, y1: 26, x2: 26, y2: 26, stroke: '#cbd5e1', 'stroke-width': 2.6, 'stroke-linecap': 'round', class: 'wx-fog-1' }));
+    }
+
+    if (kind === 'rain' || kind === 'storm') {
+      var drops = [
+        { x: 13, c: 'wx-drop-1' },
+        { x: 19, c: 'wx-drop-2' },
+        { x: 24.5, c: 'wx-drop-3' }
+      ];
+      for (var d = 0; d < drops.length; d++) {
+        svg.appendChild(svgEl(ns, 'line', {
+          x1: drops[d].x, y1: 23, x2: drops[d].x - 1.5, y2: 28,
+          stroke: '#38bdf8', 'stroke-width': 2.2, 'stroke-linecap': 'round', class: drops[d].c
+        }));
+      }
+    }
+
+    if (kind === 'snow') {
+      var flakes = [
+        { x: 13, c: 'wx-snow-1' },
+        { x: 19, c: 'wx-snow-2' },
+        { x: 24.5, c: 'wx-snow-3' }
+      ];
+      for (var f = 0; f < flakes.length; f++) {
+        svg.appendChild(svgEl(ns, 'circle', {
+          cx: flakes[f].x, cy: 24.5, r: 2.1, fill: '#e0f2fe', class: flakes[f].c
+        }));
+      }
+    }
+
+    if (kind === 'storm') {
+      svg.appendChild(svgEl(ns, 'polygon', {
+        points: '19,17 14,25 18,25 16,33 23,23 19,23',
+        fill: '#facc15',
+        class: 'wx-flash'
+      }));
+    }
+
     elWeatherIcon.appendChild(svg);
   }
 
   function renderWeather() {
+    var previewCode = isPreview && state.weather && typeof state.weather.previewCode === 'number'
+      ? state.weather.previewCode
+      : null;
     var show = Boolean(state.weather && state.weather.visible && (weatherData || isPreview));
     if (!show) {
       elWeatherWrap.classList.remove('visible');
       return;
     }
     elWeatherWrap.classList.add('visible');
+    if (previewCode !== null) {
+      elWeatherTemp.textContent = (state.weather.unit === 'F' ? '72°F' : '22°C');
+      elWeatherMeta.textContent = (state.weather.city ? state.weather.city + ' · ' : '') + weatherLabelEs(previewCode);
+      setWeatherSvg(previewCode);
+      return;
+    }
     if (!weatherData) {
       elWeatherTemp.textContent = '--°' + (state.weather.unit === 'F' ? 'F' : 'C');
       elWeatherMeta.textContent = state.weather.city || 'CLIMA';

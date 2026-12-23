@@ -147,7 +147,8 @@ function sanitizeGraphicsState(input) {
     typeof src.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.accentColor)
       ? src.accentColor
       : '#f59e0b';
-  const mode = lt.mode === 'music' || lt.mode === 'next' ? lt.mode : 'now';
+  const allowedModes = new Set(['now', 'music', 'next', 'live', 'prayer', 'alert']);
+  const mode = allowedModes.has(lt.mode) ? lt.mode : 'now';
   const latNum = typeof wt.lat === 'number' && Number.isFinite(wt.lat) && Math.abs(wt.lat) <= 90 ? wt.lat : null;
   const lonNum = typeof wt.lon === 'number' && Number.isFinite(wt.lon) && Math.abs(wt.lon) <= 180 ? wt.lon : null;
 

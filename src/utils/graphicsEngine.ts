@@ -3,7 +3,17 @@ import { VmixConfig } from '../types/broadcast';
 export type GraphicsVmixEndpointConfig = Pick<VmixConfig, 'connectionMode' | 'bridgeUrl'>;
 
 export type GraphicsPosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
-export type GraphicsLowerThirdMode = 'now' | 'music' | 'next';
+export type GraphicsLowerThirdMode = 'now' | 'music' | 'next' | 'live' | 'prayer' | 'alert';
+
+export interface GraphicsLiveTemplate {
+  id: string;
+  name: string;
+  mode: GraphicsLowerThirdMode;
+  label: string;
+  title: string;
+  sub: string;
+  durationSec: number; // 0 = permanecer fijo hasta pulsar Ocultar
+}
 
 export interface GraphicsLowerThirdState {
   visible: boolean;
@@ -62,7 +72,67 @@ export interface GraphicsEngineState {
 export interface GraphicsEngineSettings extends GraphicsEngineState {
   autoSyncLowerThird: boolean;
   autoDurationSec: number;
+  autoDelaySec: number;
+  autoRepeatMin: number;
+  customTemplates: GraphicsLiveTemplate[];
 }
+
+export const DEFAULT_LIVE_TEMPLATES: GraphicsLiveTemplate[] = [
+  {
+    id: 'tpl-live-main',
+    name: 'Transmisión en Vivo',
+    mode: 'live',
+    label: 'EN VIVO',
+    title: 'Santa Misa Dominical',
+    sub: 'Desde la Catedral Metropolitana',
+    durationSec: 0,
+  },
+  {
+    id: 'tpl-guest',
+    name: 'Invitado / Expositor',
+    mode: 'now',
+    label: 'INVITADO ESPECIAL',
+    title: 'P. Juan Pérez',
+    sub: 'Párroco invitado · Reflexión del día',
+    durationSec: 12,
+  },
+  {
+    id: 'tpl-gospel',
+    name: 'Lectura / Evangelio',
+    mode: 'prayer',
+    label: 'PALABRA DE DIOS',
+    title: 'Evangelio según San Lucas',
+    sub: 'Capítulo 1, versículos 26-38',
+    durationSec: 0,
+  },
+  {
+    id: 'tpl-intention',
+    name: 'Intención / Oración',
+    mode: 'prayer',
+    label: 'EN ORACIÓN',
+    title: 'Por las familias y los enfermos',
+    sub: 'Envía tu intención en los comentarios',
+    durationSec: 15,
+  },
+  {
+    id: 'tpl-alert',
+    name: 'Aviso Urgente',
+    mode: 'alert',
+    label: 'AVISO IMPORTANTE',
+    title: 'Cambio en la programación',
+    sub: 'Volvemos en unos minutos',
+    durationSec: 0,
+  },
+  {
+    id: 'tpl-section',
+    name: 'Sección / Tema',
+    mode: 'next',
+    label: 'TEMA DEL DÍA',
+    title: 'Preguntas y Respuestas',
+    sub: 'Participa en vivo con nosotros',
+    durationSec: 12,
+  },
+];
 
 export interface CatholicRssPreset {
   id: string;
@@ -103,6 +173,9 @@ export const GRAPHICS_STORAGE_KEY = 'canalflow_graphics_engine_v1';
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsEngineSettings = {
   autoSyncLowerThird: true,
   autoDurationSec: 12,
+  autoDelaySec: 10,
+  autoRepeatMin: 10,
+  customTemplates: DEFAULT_LIVE_TEMPLATES,
   accentColor: '#f59e0b',
   lowerThird: {
     visible: false,
@@ -155,6 +228,18 @@ export function loadGraphicsSettings(): GraphicsEngineSettings {
     return {
       autoSyncLowerThird: p.autoSyncLowerThird !== false,
       autoDurationSec: Math.max(4, Math.min(60, Number(p.autoDurationSec) || 12)),
+      autoDelaySec:
+        typeof p.autoDelaySec === 'number' && Number.isFinite(p.autoDelaySec)
+          ? Math.max(0, Math.min(300, Math.round(p.autoDelaySec)))
+          : DEFAULT_GRAPHICS_SETTINGS.autoDelaySec,
+      autoRepeatMin:
+        typeof p.autoRepeatMin === 'number' && Number.isFinite(p.autoRepeatMin)
+          ? Math.max(0, Math.min(120, Math.round(p.autoRepeatMin)))
+          : DEFAULT_GRAPHICS_SETTINGS.autoRepeatMin,
+      customTemplates:
+        Array.isArray(p.customTemplates) && p.customTemplates.length > 0
+          ? p.customTemplates
+          : DEFAULT_LIVE_TEMPLATES,
       accentColor:
         typeof p.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.accentColor)
           ? p.accentColor

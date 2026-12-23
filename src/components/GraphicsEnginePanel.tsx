@@ -10,6 +10,7 @@ import {
   Newspaper,
   Plus,
   PlusCircle,
+  Radio,
   RefreshCw,
   Search,
   Sparkles,
@@ -20,8 +21,10 @@ import { addVmixBrowserInput } from '../utils/vmixApi';
 import {
   CATHOLIC_RSS_PRESETS,
   CityGeoResult,
+  DEFAULT_LIVE_TEMPLATES,
   getGraphicsEngineUrl,
   GraphicsEngineSettings,
+  GraphicsLiveTemplate,
   GraphicsLowerThirdMode,
   GraphicsPosition,
   GraphicsVmixEndpointConfig,
@@ -57,6 +60,26 @@ const POSITION_OPTIONS: Array<{ value: GraphicsPosition; label: string }> = [
   { value: 'top-right', label: 'Superior derecha' },
 ];
 
+const TEMPLATE_STYLE_OPTIONS: Array<{ value: GraphicsLowerThirdMode; label: string; badgeClass: string }> = [
+  { value: 'live', label: 'En Vivo (Rojo)', badgeClass: 'bg-red-500/20 text-red-200 border-red-500/50' },
+  { value: 'now', label: 'Programa (Ámbar)', badgeClass: 'bg-amber-500/20 text-amber-200 border-amber-500/50' },
+  { value: 'prayer', label: 'Litúrgico (Dorado)', badgeClass: 'bg-yellow-500/20 text-yellow-200 border-yellow-500/50' },
+  { value: 'alert', label: 'Urgente (Carmesí)', badgeClass: 'bg-rose-500/20 text-rose-200 border-rose-500/50' },
+  { value: 'music', label: 'Musical (Esmeralda)', badgeClass: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50' },
+  { value: 'next', label: 'Sección (Azul)', badgeClass: 'bg-sky-500/20 text-sky-200 border-sky-500/50' },
+];
+
+const WEATHER_PREVIEW_OPTIONS: Array<{ label: string; code: number | null }> = [
+  { label: 'Real', code: null },
+  { label: 'Sol', code: 0 },
+  { label: 'Parc. nublado', code: 2 },
+  { label: 'Nublado', code: 3 },
+  { label: 'Neblina', code: 45 },
+  { label: 'Lluvia', code: 61 },
+  { label: 'Nieve', code: 73 },
+  { label: 'Tormenta', code: 95 },
+];
+
 export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
   vmixConfig,
   currentBlock,
@@ -74,8 +97,12 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
   const [cityResults, setCityResults] = useState<CityGeoResult[]>([]);
   const [searchingCity, setSearchingCity] = useState(false);
   const [previewSampleMode, setPreviewSampleMode] = useState<GraphicsLowerThirdMode | null>('now');
+  const [previewWeatherCode, setPreviewWeatherCode] = useState<number | null>(null);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const manualHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isElectron =
     typeof window !== 'undefined' &&
@@ -145,6 +172,9 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
         };
       }
     }
+    if (previewWeatherCode !== null) {
+      (pub.weather as unknown as Record<string, unknown>).previewCode = previewWeatherCode;
+    }
     return pub;
   };
 
@@ -163,7 +193,7 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
   useEffect(() => {
     postToPreview(settings, previewSampleMode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, previewSampleMode, currentBlock?.id, nextBlock?.id]);
+  }, [settings, previewSampleMode, previewWeatherCode, currentBlock?.id, nextBlock?.id]);
 
   // Debounced auto-save + live SSE push whenever settings change
   const commitSettings = (next: GraphicsEngineSettings) => {
@@ -214,6 +244,7 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
     return () => {
       window.removeEventListener('message', onMessage);
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (manualHideTimerRef.current) clearTimeout(manualHideTimerRef.current);
     };
   }, [effectiveConfig]);
 
@@ -387,6 +418,107 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
     setCityResults([]);
     setCityQuery('');
     onNotice(`Clima configurado para ${city.label}.`);
+  };
+
+  const handleShowLiveTemplate = async (tpl: GraphicsLiveTemplate) => {
+    if (!tpl.title.trim()) {
+      onNotice('Escribe un título en la plantilla antes de mostrarla.');
+      return;
+    }
+    if (manualHideTimerRef.current) {
+      clearTimeout(manualHideTimerRef.current);
+      manualHideTimerRef.current = null;
+    }
+    setActiveTemplateId(tpl.id);
+    setPreviewSampleMode(null);
+    const next: GraphicsEngineSettings = {
+      ...settings,
+      lowerThird: {
+        ...settings.lowerThird,
+        visible: true,
+        mode: tpl.mode,
+        label: tpl.label || 'EN VIVO',
+        title: tpl.title,
+        sub: tpl.sub,
+      },
+    };
+    setSettings(next);
+    saveGraphicsSettings(next);
+    const ok = await pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(next));
+    onNotice(
+      ok
+        ? `Plantilla "${tpl.name}" al aire${tpl.durationSec > 0 ? ` (${tpl.durationSec}s)` : ' (fija hasta ocultar)'}.`
+        : `Vista previa actualizada: "${tpl.name}". Abre el ejecutable o actualiza el puente para enviarla a vMix.`
+    );
+    if (tpl.durationSec > 0) {
+      manualHideTimerRef.current = setTimeout(() => {
+        manualHideTimerRef.current = null;
+        setActiveTemplateId(null);
+        setSettings((curr) => {
+          const hidden = { ...curr, lowerThird: { ...curr.lowerThird, visible: false } };
+          saveGraphicsSettings(hidden);
+          void pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(hidden));
+          return hidden;
+        });
+      }, Math.max(3, tpl.durationSec) * 1000);
+    }
+  };
+
+  const handleHideLiveTemplate = async () => {
+    if (manualHideTimerRef.current) {
+      clearTimeout(manualHideTimerRef.current);
+      manualHideTimerRef.current = null;
+    }
+    setActiveTemplateId(null);
+    setPreviewSampleMode(null);
+    const next: GraphicsEngineSettings = {
+      ...settings,
+      lowerThird: { ...settings.lowerThird, visible: false },
+    };
+    setSettings(next);
+    saveGraphicsSettings(next);
+    const ok = await pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(next));
+    onNotice(ok ? 'Título ocultado en vMix.' : 'Título ocultado en vista previa.');
+  };
+
+  const handleUpdateTemplate = (id: string, patch: Partial<GraphicsLiveTemplate>) => {
+    const nextList = settings.customTemplates.map((t) => (t.id === id ? { ...t, ...patch } : t));
+    commitSettings({ ...settings, customTemplates: nextList });
+  };
+
+  const handleAddTemplate = () => {
+    const created: GraphicsLiveTemplate = {
+      id: `tpl-${Date.now()}`,
+      name: 'Nueva Plantilla',
+      mode: 'live',
+      label: 'EN VIVO',
+      title: 'Título editable',
+      sub: 'Subtítulo opcional',
+      durationSec: 0,
+    };
+    commitSettings({ ...settings, customTemplates: [...settings.customTemplates, created] });
+    setEditingTemplateId(created.id);
+    onNotice('Nueva plantilla creada. Edítala y pulsa "Mostrar al aire".');
+  };
+
+  const handleDuplicateTemplate = (tpl: GraphicsLiveTemplate) => {
+    const copy: GraphicsLiveTemplate = {
+      ...tpl,
+      id: `tpl-${Date.now()}`,
+      name: `${tpl.name} (copia)`,
+    };
+    commitSettings({ ...settings, customTemplates: [...settings.customTemplates, copy] });
+    setEditingTemplateId(copy.id);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    const remaining = settings.customTemplates.filter((t) => t.id !== id);
+    commitSettings({
+      ...settings,
+      customTemplates: remaining.length > 0 ? remaining : DEFAULT_LIVE_TEMPLATES,
+    });
+    if (editingTemplateId === id) setEditingTemplateId(null);
+    if (activeTemplateId === id) setActiveTemplateId(null);
   };
 
   return (
@@ -579,45 +711,82 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 items-end">
+          <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Margen X (px)</label>
+              <label className="block text-[11px] text-slate-400 mb-1">Aparecer tras (seg)</label>
               <input
                 type="number"
                 min={0}
-                max={1500}
-                value={settings.lowerThird.offsetX ?? 56}
+                max={300}
+                value={settings.autoDelaySec ?? 10}
                 onChange={(e) =>
                   commitSettings({
                     ...settings,
-                    lowerThird: {
-                      ...settings.lowerThird,
-                      offsetX: Math.max(0, Math.min(1500, Math.round(Number(e.target.value) || 0))),
-                    },
+                    autoDelaySec: Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))),
                   })
                 }
                 className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Margen Y (px)</label>
+              <label className="block text-[11px] text-slate-400 mb-1">Repetir cada (min)</label>
               <input
                 type="number"
                 min={0}
-                max={920}
-                value={settings.lowerThird.offsetY ?? 82}
+                max={120}
+                value={settings.autoRepeatMin ?? 10}
                 onChange={(e) =>
                   commitSettings({
                     ...settings,
-                    lowerThird: {
-                      ...settings.lowerThird,
-                      offsetY: Math.max(0, Math.min(920, Math.round(Number(e.target.value) || 0))),
-                    },
+                    autoRepeatMin: Math.max(0, Math.min(120, Math.round(Number(e.target.value) || 0))),
                   })
                 }
                 className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
               />
+              <span className="block text-[10px] text-slate-500 mt-0.5">0 = solo al inicio</span>
             </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Margen X / Y (px)</label>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={1500}
+                  title="Margen X (px)"
+                  value={settings.lowerThird.offsetX ?? 56}
+                  onChange={(e) =>
+                    commitSettings({
+                      ...settings,
+                      lowerThird: {
+                        ...settings.lowerThird,
+                        offsetX: Math.max(0, Math.min(1500, Math.round(Number(e.target.value) || 0))),
+                      },
+                    })
+                  }
+                  className="w-1/2 bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={920}
+                  title="Margen Y (px)"
+                  value={settings.lowerThird.offsetY ?? 82}
+                  onChange={(e) =>
+                    commitSettings({
+                      ...settings,
+                      lowerThird: {
+                        ...settings.lowerThird,
+                        offsetY: Math.max(0, Math.min(920, Math.round(Number(e.target.value) || 0))),
+                      },
+                    })
+                  }
+                  className="w-1/2 bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
             <button
               type="button"
               onClick={() =>
@@ -632,9 +801,9 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
                   },
                 })
               }
-              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
             >
-              Restablecer
+              Restablecer posición
             </button>
           </div>
 
@@ -997,11 +1166,231 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
                 />
               </div>
             </div>
+
+            <div className="space-y-1.5 pt-1">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Probar animación en vista previa (no cambia el clima real)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {WEATHER_PREVIEW_OPTIONS.map((opt) => {
+                  const active = previewWeatherCode === opt.code;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => {
+                        setPreviewWeatherCode(opt.code);
+                        if (opt.code !== null && !settings.weather.visible) {
+                          commitSettings({
+                            ...settings,
+                            weather: { ...settings.weather, visible: true },
+                          });
+                        }
+                      }}
+                      className={`px-2 py-1 rounded text-[11px] border transition-colors ${
+                        active
+                          ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                          : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* 3. Catholic RSS News Ticker */}
+      {/* 3. Editable Live Templates (work anytime, even without programming on air) */}
+      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Radio className="w-4 h-4 text-rose-400" />
+              <h3 className="text-sm font-bold text-white">
+                Plantillas Editables para En Vivo (Uso Manual)
+              </h3>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Funcionan en cualquier momento — incluso si la programación está detenida o durante
+              transmisiones en vivo. Edita los textos y pulsa <strong className="text-slate-200">Mostrar al aire</strong>.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleHideLiveTemplate}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              Ocultar título
+            </button>
+            <button
+              type="button"
+              onClick={handleAddTemplate}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Nueva plantilla
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {settings.customTemplates.map((tpl) => {
+            const isEditing = editingTemplateId === tpl.id;
+            const isOnAir = activeTemplateId === tpl.id && settings.lowerThird.visible;
+            const styleMeta =
+              TEMPLATE_STYLE_OPTIONS.find((s) => s.value === tpl.mode) || TEMPLATE_STYLE_OPTIONS[0];
+            return (
+              <div
+                key={tpl.id}
+                className={`bg-[#0B0F17] border rounded-lg p-3.5 space-y-2.5 transition-colors ${
+                  isOnAir ? 'border-emerald-500/70' : 'border-slate-800'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-white truncate">{tpl.name}</span>
+                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${styleMeta.badgeClass}`}>
+                        {styleMeta.label}
+                      </span>
+                      {isOnAir && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-[10px] font-bold text-emerald-300">
+                          AL AIRE
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-amber-300/90 uppercase tracking-wide font-semibold mt-1 truncate">
+                      {tpl.label || 'EN VIVO'}
+                    </p>
+                    <p className="text-xs font-semibold text-slate-100 truncate">{tpl.title}</p>
+                    {tpl.sub && <p className="text-[11px] text-slate-400 truncate">{tpl.sub}</p>}
+                  </div>
+                </div>
+
+                {isEditing && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-800">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">Nombre interno</label>
+                      <input
+                        type="text"
+                        value={tpl.name}
+                        onChange={(e) => handleUpdateTemplate(tpl.id, { name: e.target.value })}
+                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">Estilo / Color</label>
+                      <select
+                        value={tpl.mode}
+                        onChange={(e) =>
+                          handleUpdateTemplate(tpl.id, {
+                            mode: e.target.value as GraphicsLowerThirdMode,
+                          })
+                        }
+                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                      >
+                        {TEMPLATE_STYLE_OPTIONS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">Etiqueta superior</label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={tpl.label}
+                        onChange={(e) => handleUpdateTemplate(tpl.id, { label: e.target.value })}
+                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">
+                        Auto-ocultar (seg, 0 = fijo)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={300}
+                        value={tpl.durationSec}
+                        onChange={(e) =>
+                          handleUpdateTemplate(tpl.id, {
+                            durationSec: Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))),
+                          })
+                        }
+                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] text-slate-400 mb-0.5">Título principal</label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={tpl.title}
+                        onChange={(e) => handleUpdateTemplate(tpl.id, { title: e.target.value })}
+                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] text-slate-400 mb-0.5">Subtítulo</label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={tpl.sub}
+                        onChange={(e) => handleUpdateTemplate(tpl.id, { sub: e.target.value })}
+                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleShowLiveTemplate(tpl)}
+                    className="px-2.5 py-1.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/50 text-[11px] font-semibold text-emerald-200 inline-flex items-center gap-1"
+                  >
+                    <Eye className="w-3 h-3" />
+                    Mostrar al aire
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTemplateId(isEditing ? null : tpl.id)}
+                    className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200"
+                  >
+                    {isEditing ? 'Listo' : 'Editar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDuplicateTemplate(tpl)}
+                    className="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
+                    title="Duplicar plantilla"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTemplate(tpl.id)}
+                    className="px-2 py-1.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-[11px] text-rose-400"
+                    title="Eliminar plantilla"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 4. Catholic RSS News Ticker */}
       <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

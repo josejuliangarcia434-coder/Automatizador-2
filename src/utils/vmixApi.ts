@@ -1428,7 +1428,8 @@ function sanitizeGraphics(input) {
   const ck = src.clock && typeof src.clock === 'object' ? src.clock : {};
   const wt = src.weather && typeof src.weather === 'object' ? src.weather : {};
   const tk = src.ticker && typeof src.ticker === 'object' ? src.ticker : {};
-  const mode = lt.mode === 'music' || lt.mode === 'next' ? lt.mode : 'now';
+  const allowedModes = new Set(['now', 'music', 'next', 'live', 'prayer', 'alert']);
+  const mode = allowedModes.has(lt.mode) ? lt.mode : 'now';
   return {
     accentColor: typeof src.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.accentColor) ? src.accentColor : '#f59e0b',
     lowerThird: {

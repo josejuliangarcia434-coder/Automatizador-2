@@ -2534,9 +2534,12 @@ export function usePlayoutEngine({
           const hasRoomBeforeUpNext = remainingBlockSec > upNextReservedSec + effectiveBannerDur + 4;
 
           const lastShownAt = nowPlayingLastElapsedRef.current;
-          const repeatSec = Math.max(0, v3Titles.nowPlayingRepeatMin || 0) * 60;
-          const shouldShowInitial =
-            lastShownAt === null && nextElapsed >= v3Titles.nowPlayingDelaySec;
+          const activeDelaySec =
+            graphicsAuto && !nowEnabled ? graphicsCfg.autoDelaySec : v3Titles.nowPlayingDelaySec;
+          const activeRepeatMin =
+            graphicsAuto && !nowEnabled ? graphicsCfg.autoRepeatMin : v3Titles.nowPlayingRepeatMin;
+          const repeatSec = Math.max(0, activeRepeatMin || 0) * 60;
+          const shouldShowInitial = lastShownAt === null && nextElapsed >= activeDelaySec;
           const shouldShowRepeat =
             lastShownAt !== null && repeatSec > 0 && nextElapsed - lastShownAt >= repeatSec;
 
