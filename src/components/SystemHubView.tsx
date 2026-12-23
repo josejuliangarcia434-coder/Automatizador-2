@@ -178,8 +178,19 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
       const res = await addVmixBrowserInput(vmixConfig, bannerUrl);
       if (res.ok && res.inputNumber) {
         updateBrowserBanner({ inputNumber: res.inputNumber, enabled: true });
+        const activeClean = currentBlock
+          ? cleanDisplayTitle(currentBlock.title) || currentBlock.title
+          : 'Canal en Emisión';
+        await pushVmixBannerState(vmixConfig, res.inputNumber, {
+          visible: true,
+          mode: 'now',
+          label: 'ESTÁS VIENDO',
+          title: activeClean,
+          sub: currentBlock?.subtitle || 'Listo en vMix',
+          position: titleTemplates.browserBanner.position,
+        });
         setNotice(
-          `Banner Browser creado en vMix como Input #${res.inputNumber} y activado automáticamente.`
+          `Banner Browser creado en vMix como Input #${res.inputNumber}. Pulsa «Probar Estás viendo» para verlo al aire.`
         );
       } else {
         setNotice(res.detail);
@@ -259,10 +270,13 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
       setNotice(pushRes.detail);
       return;
     }
+    if (pushRes.detail.includes('por URL')) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    }
     const inRes = await setVmixOverlayState(vmixConfig, true, bb.overlayChannel, bb.inputNumber);
     setNotice(
       inRes.ok
-        ? `Banner activado en Input #${bb.inputNumber} (Overlay ${bb.overlayChannel}): ${payload.title}`
+        ? `${pushRes.detail} · Overlay ${bb.overlayChannel} en Input #${bb.inputNumber}`
         : `No se pudo mostrar el overlay: ${inRes.detail}`
     );
   };

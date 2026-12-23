@@ -821,7 +821,8 @@ export function usePlayoutEngine({
 
       // Brief settle so the Chromium/Web Browser input renders the updated text cleanly
       if (cfg.connectionMode !== 'simulator') {
-        await new Promise((resolve) => setTimeout(resolve, 180));
+        const settleMs = pushRes.detail.includes('por URL') ? 450 : 160;
+        await new Promise((resolve) => setTimeout(resolve, settleMs));
       }
 
       const inRes = await setVmixOverlayState(cfg, true, ch, inp);

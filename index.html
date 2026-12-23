@@ -21,6 +21,11 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      if (window.location.search.indexOf('banner=1') !== -1) {
+        document.documentElement.classList.add('banner-transparent');
+      }
+    </script>
   </head>
   <body class="bg-[#0B0F17] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-100">
     <div id="root"></div>

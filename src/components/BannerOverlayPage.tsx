@@ -42,10 +42,11 @@ export const BannerOverlayPage: React.FC = () => {
   const [data, setData] = useState<BannerData>(() => readParamsFromLocation());
 
   useEffect(() => {
+    document.documentElement.classList.add('banner-transparent');
     const prevHtmlBg = document.documentElement.style.background;
     const prevBodyBg = document.body.style.background;
-    document.documentElement.style.background = 'transparent';
-    document.body.style.background = 'transparent';
+    document.documentElement.style.background = 'rgba(0,0,0,0)';
+    document.body.style.background = 'rgba(0,0,0,0)';
     document.body.style.margin = '0';
     document.body.style.overflow = 'hidden';
 

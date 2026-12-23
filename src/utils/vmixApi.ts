@@ -1104,9 +1104,26 @@ export function getVmixBannerUrl(config: VmixConfig): string {
   return 'http://127.0.0.1:8090/banner';
 }
 
+function buildWebBannerNavigateUrl(payload: BannerStatePayload): string {
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://josejuliangarcia434-coder.github.io';
+  const cleanPath = typeof window !== 'undefined' ? window.location.pathname || '/' : '/Automatizador/';
+  const params = new URLSearchParams({
+    banner: '1',
+    show: payload.visible ? '1' : '0',
+    mode: payload.mode,
+    pos: payload.position,
+    label: payload.label,
+    title: payload.title,
+    sub: payload.sub,
+  });
+  return `${origin}${cleanPath}?${params.toString()}`;
+}
+
 /**
  * Updates the transparent Web Browser banner instantaneously with zero flicker
- * via the local bridge API, or falls back to BrowserNavigate in direct mode.
+ * via the local bridge API. Automatically detects outdated bridges (without /api/banner)
+ * and falls back cleanly to BrowserNavigate (?banner=1) so the text always renders in vMix.
  */
 export async function pushVmixBannerState(
   config: VmixConfig,
@@ -1124,50 +1141,76 @@ export async function pushVmixBannerState(
 
   if (config.connectionMode === 'bridge') {
     const base = (config.bridgeUrl || 'http://127.0.0.1:8090').replace(/\/+$/, '');
+    // 1. Try POST /api/banner and verify response actually contains updatedAt (proves bridge supports banner)
     try {
       const res = await fetch(`${base}/api/banner`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(2200),
       });
       if (res.ok) {
-        return {
-          ok: true,
-          detail: payload.visible
-            ? `Banner actualizado: ${payload.label} — ${payload.title}`
-            : 'Banner ocultado',
-        };
+        const json = (await res.json().catch(() => null)) as { updatedAt?: number } | null;
+        if (json && typeof json.updatedAt === 'number') {
+          return {
+            ok: true,
+            detail: payload.visible
+              ? `Banner actualizado: ${payload.label} — ${payload.title}`
+              : 'Banner ocultado',
+          };
+        }
       }
-      return {
-        ok: false,
-        detail: `El puente local no respondió /api/banner (HTTP ${res.status}). Actualiza vmix-bridge.mjs o recompila la app.`,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        detail:
-          err instanceof Error
-            ? `Puente local inaccesible para el banner: ${err.message}`
-            : 'Puente local inaccesible para el banner',
-      };
+    } catch {
+      // Try simple GET /api/banner/set below (no CORS preflight)
     }
+
+    // 2. Fallback GET /api/banner/set (avoids CORS preflight)
+    try {
+      const qs = new URLSearchParams({
+        show: payload.visible ? '1' : '0',
+        mode: payload.mode,
+        pos: payload.position,
+        label: payload.label,
+        title: payload.title,
+        sub: payload.sub,
+      });
+      const getRes = await fetch(`${base}/api/banner/set?${qs.toString()}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(2200),
+      });
+      if (getRes.ok) {
+        const json = (await getRes.json().catch(() => null)) as { state?: { updatedAt?: number } } | null;
+        if (json && json.state && typeof json.state.updatedAt === 'number') {
+          return {
+            ok: true,
+            detail: payload.visible
+              ? `Banner actualizado: ${payload.label} — ${payload.title}`
+              : 'Banner ocultado',
+          };
+        }
+      }
+    } catch {
+      // Bridge doesn't expose /api/banner yet — fall through to BrowserNavigate below
+    }
+
+    // 3. Final fallback for older vmix-bridge.mjs / .exe: drive vMix Browser directly via ?banner=1 URL
+    const navUrl = buildWebBannerNavigateUrl(payload);
+    const navRes = await sendVmixCommand(config, 'BrowserNavigate', {
+      Input: String(inputRef),
+      Value: navUrl,
+    });
+    return {
+      ok: navRes.ok,
+      detail: navRes.ok
+        ? `Banner enviado directo por URL (puente sin /api/banner): ${payload.label} — ${payload.title}`
+        : navRes.detail,
+    };
   }
 
-  // Direct web mode fallback: encode state in ?banner=1 query params via BrowserNavigate
-  const base = getVmixBannerUrl(config);
-  const sep = base.includes('?') ? '&' : '?';
-  const params = new URLSearchParams({
-    show: payload.visible ? '1' : '0',
-    mode: payload.mode,
-    pos: payload.position,
-    label: payload.label,
-    title: payload.title,
-    sub: payload.sub,
-  });
+  // Direct web mode: encode state in ?banner=1 query params via BrowserNavigate
   return sendVmixCommand(config, 'BrowserNavigate', {
     Input: String(inputRef),
-    Value: `${base}${sep}${params.toString()}`,
+    Value: buildWebBannerNavigateUrl(payload),
   });
 }
 
@@ -1250,7 +1293,7 @@ const BANNER_HTML = \`<!DOCTYPE html>
   #wrap.mode-next .bar{background:linear-gradient(180deg,#38bdf8,#0284c7)}#wrap.mode-next .dot{background:#38bdf8;border-radius:2px}#wrap.mode-next .label{color:#38bdf8}#wrap.mode-next .sub{color:#fcd34d;font-weight:700}
 </style></head><body>
 <div id="wrap" class="pos-bottom-left mode-now"><div class="card"><div class="bar"></div><div class="content"><div class="meta"><span class="dot"></span><span id="label" class="label">ESTÁS VIENDO</span></div><div id="title" class="title"></div><div id="sub" class="sub"></div></div></div></div>
-<script>(function(){var w=document.getElementById('wrap'),l=document.getElementById('label'),t=document.getElementById('title'),s=document.getElementById('sub'),vm={now:1,music:1,next:1},vp={'bottom-left':1,'bottom-right':1,'top-left':1,'top-right':1};function r(d){var m=vm[d.mode]?d.mode:'now',p=vp[d.position]?d.position:'bottom-left',tt=String(d.title||'').trim(),ss=String(d.sub||'').trim();l.textContent=String(d.label||(m==='next'?'A CONTINUACIÓN':'ESTÁS VIENDO')).trim();t.textContent=tt;s.textContent=ss;s.style.display=ss?'block':'none';w.className='pos-'+p+' mode-'+m+(d.visible&&tt?' visible':'')}function poll(){fetch('/api/banner',{cache:'no-store'}).then(function(x){return x.ok?x.json():null}).then(function(d){if(d)r(d)}).catch(function(){})}poll();setInterval(poll,300)})();</script>
+<script>(function(){var w=document.getElementById('wrap'),l=document.getElementById('label'),t=document.getElementById('title'),s=document.getElementById('sub'),vm={now:1,music:1,next:1},vp={'bottom-left':1,'bottom-right':1,'top-left':1,'top-right':1},sp=new URLSearchParams(window.location.search),ht=sp.has('title')&&String(sp.get('title')||'').trim().length>0;function r(d){var m=vm[d.mode]?d.mode:'now',p=vp[d.position]?d.position:'bottom-left',tt=String(d.title||'').trim(),ss=String(d.sub||'').trim();l.textContent=String(d.label||(m==='next'?'A CONTINUACIÓN':'ESTÁS VIENDO')).trim();t.textContent=tt;s.textContent=ss;s.style.display=ss?'block':'none';w.className='pos-'+p+' mode-'+m+(d.visible&&tt?' visible':'')}if(ht){r({visible:sp.get('show')!=='0',mode:sp.get('mode')||'now',position:sp.get('pos')||'bottom-left',label:sp.get('label')||'',title:sp.get('title')||'',sub:sp.get('sub')||''})}function poll(){fetch('/api/banner',{cache:'no-store'}).then(function(x){return x.ok?x.json():null}).then(function(d){if(!d||typeof d.updatedAt!=='number')return;if(d.updatedAt===0&&ht)return;r(d)}).catch(function(){})}poll();setInterval(poll,300)})();</script>
 </body></html>\`;
 
 function decodeXml(text) {

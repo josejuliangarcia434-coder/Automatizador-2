@@ -129,7 +129,8 @@ function buildStandaloneBannerHtml() {
     }
 
     var sp = new URLSearchParams(window.location.search);
-    if (sp.has('title')) {
+    var hasUrlTitle = sp.has('title') && String(sp.get('title') || '').trim().length > 0;
+    if (hasUrlTitle) {
       render({
         visible: sp.get('show') !== '0',
         mode: sp.get('mode') || 'now',
@@ -143,7 +144,11 @@ function buildStandaloneBannerHtml() {
     function poll() {
       fetch('/api/banner', { cache: 'no-store' })
         .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (data) { if (data) render(data); })
+        .then(function (data) {
+          if (!data || typeof data.updatedAt !== 'number') return;
+          if (data.updatedAt === 0 && hasUrlTitle) return;
+          render(data);
+        })
         .catch(function () {});
     }
     poll();
@@ -254,7 +259,10 @@ function setSafeLocalCors(req, res) {
     const isLocal =
       (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
       (parsed.port === String(STATIC_PORT) || parsed.port === String(VMIX_BRIDGE_PORT) || parsed.port === '3000');
-    if (isLocal) {
+    const isAllowedWeb =
+      parsed.hostname === 'josejuliangarcia434-coder.github.io' ||
+      parsed.hostname.endsWith('.run.app');
+    if (isLocal || isAllowedWeb) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
     }
@@ -522,6 +530,7 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
   }
 
   if (pathname === '/banner') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -531,6 +540,7 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
   }
 
   if (pathname === '/api/banner') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     if (req.method === 'POST') {
       const chunks = [];
       let total = 0;
@@ -555,6 +565,7 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
   }
 
   if (pathname === '/api/banner/set') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     currentBannerState = sanitizeBannerState({
       visible: reqUrl.searchParams.get('show') !== '0',
       mode: reqUrl.searchParams.get('mode') || 'now',
