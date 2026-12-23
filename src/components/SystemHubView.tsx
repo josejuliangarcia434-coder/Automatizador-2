@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
+  Download,
   FolderSearch,
   HardDrive,
   History,
@@ -24,6 +25,7 @@ import {
   setVmixTitleText,
   VmixInputInfo,
 } from '../utils/vmixApi';
+import { downloadVmixTitleXaml } from '../utils/vmixTitleTemplates';
 import {
   ActivityEntry,
   AudioCategoryPresets,
@@ -190,6 +192,21 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
       res.ok
         ? `${label} (Overlay ${slot.overlayChannel}, Input #${slot.inputNumber}): ${visible ? 'activado' : 'ocultado'}.`
         : `No se pudo enviar ${label}: ${res.detail}`
+    );
+  };
+
+  const handleDownloadTitleXaml = (slotKey: 'nowPlaying' | 'upNext') => {
+    const dl = downloadVmixTitleXaml(slotKey);
+    const curSlot = titleTemplates[slotKey];
+    // Auto-fill matching vMix XAML field names if the operator left them blank
+    if (!curSlot.titleField.trim() || !curSlot.subtitleField.trim()) {
+      updateTitleSlot(slotKey, {
+        titleField: curSlot.titleField.trim() || dl.titleField,
+        subtitleField: curSlot.subtitleField.trim() || dl.subtitleField,
+      });
+    }
+    setNotice(
+      `Descargado ${dl.fileName}. Agrégalo en vMix → Añadir Input → Title / XAML (campos: ${dl.titleField} y ${dl.subtitleField}).`
     );
   };
 
@@ -722,17 +739,35 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                   Usa dos plantillas ya cargadas en vMix. El programa solo las activa en el momento exacto y las oculta automáticamente. Durante cualquier bloque <strong className="text-slate-200">En Vivo</strong> quedan completamente desactivadas (cero órdenes enviadas a vMix).
                 </p>
               </div>
-              {vmixConfig && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={scanningVmixTitles}
-                  onClick={() => void handleScanVmixTitleInputs()}
-                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 shrink-0"
+                  onClick={() => handleDownloadTitleXaml('nowPlaying')}
+                  className="px-3 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-xs font-medium text-amber-200 inline-flex items-center gap-1.5"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${scanningVmixTitles ? 'animate-spin' : ''}`} />
-                  {scanningVmixTitles ? 'Leyendo vMix...' : 'Detectar inputs de vMix'}
+                  <Download className="w-3.5 h-3.5" />
+                  XAML Estás viendo
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTitleXaml('upNext')}
+                  className="px-3 py-2 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-xs font-medium text-sky-200 inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  XAML A continuación
+                </button>
+                {vmixConfig && (
+                  <button
+                    type="button"
+                    disabled={scanningVmixTitles}
+                    onClick={() => void handleScanVmixTitleInputs()}
+                    className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-medium text-slate-100 inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${scanningVmixTitles ? 'animate-spin' : ''}`} />
+                    {scanningVmixTitles ? 'Leyendo vMix...' : 'Detectar inputs de vMix'}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
