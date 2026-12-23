@@ -1093,7 +1093,26 @@ export function usePlayoutEngine({
       if (overrideDateKey) {
         triggeredFixedIdsRef.current.clear();
         savePersistedFixedIds(overrideDateKey, triggeredFixedIdsRef.current);
-        triggeredCueIdsRef.current.clear();
+      }
+      // Reset per-block ad break cues and pre-mark any cues that already passed before effectiveStartSec
+      // so joining a program mid-way NEVER triggers an earlier ad break / cortinilla immediately!
+      triggeredCueIdsRef.current.clear();
+      let skippedPastCues = 0;
+      if (!isLive && effectiveStartSec > 0 && Array.isArray(block.adBreaks)) {
+        for (const cue of block.adBreaks) {
+          if (cue.offsetSec < effectiveStartSec) {
+            triggeredCueIdsRef.current.add(cue.id);
+            skippedPastCues += 1;
+          }
+        }
+      }
+      if (skippedPastCues > 0) {
+        appendLog(
+          'CUE_SKIP',
+          { Bloque: block.title, Omitidos: skippedPastCues, Inicio: secondsToTimecode(effectiveStartSec) },
+          true,
+          `Se omitieron ${skippedPastCues} corte(s)/cortinilla(s) anteriores al minuto de entrada.`
+        );
       }
       adPreloadAttemptedCueIdRef.current = null;
       lastStallRef.current = { key: '', posMs: -1, count: 0 };
@@ -2091,6 +2110,12 @@ export function usePlayoutEngine({
         Input: activeManagedKeyRef.current || currentBlock.vmixInputName || '1',
         Value: Math.floor(clamped * 1000),
       });
+      // Mark cues before the scrubbed target so jumping forward never triggers an earlier cortinilla/break
+      for (const cue of currentBlock.adBreaks) {
+        if (cue.offsetSec < clamped) {
+          triggeredCueIdsRef.current.add(cue.id);
+        }
+      }
       setPlayout((prev) => ({
         ...prev,
         elapsedSec: clamped,
@@ -2276,12 +2301,13 @@ export function usePlayoutEngine({
         prev.anchorElapsedSec + Math.floor((nowMs - prev.anchorTimestampMs) / 1000)
       );
 
-      // Check mid-program commercial break cue (never interrupt live feeds)
+      // Check mid-program commercial break cue (never interrupt live feeds; 15s grace window avoids firing stale past breaks)
       const dueCue =
         activeBlk.sourceType !== 'live'
           ? activeBlk.adBreaks.find(
               (cue) =>
                 nextElapsed >= cue.offsetSec &&
+                nextElapsed - cue.offsetSec <= 15 &&
                 !cue.triggered &&
                 !triggeredCueIdsRef.current.has(cue.id)
             )
