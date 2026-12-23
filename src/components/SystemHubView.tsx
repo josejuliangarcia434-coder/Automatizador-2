@@ -18,14 +18,18 @@ import {
   Undo2,
   AlertTriangle,
 } from 'lucide-react';
-import { MediaItem, Series, VmixConfig } from '../types/broadcast';
+import { MediaItem, ScheduleBlock, Series, VmixConfig } from '../types/broadcast';
 import {
   fetchVmixStatus,
   setVmixOverlayState,
   setVmixTitleText,
   VmixInputInfo,
 } from '../utils/vmixApi';
-import { downloadVmixTitleXaml } from '../utils/vmixTitleTemplates';
+import {
+  cleanDisplayTitle,
+  downloadVmixTitleXaml,
+  isMusicBlock,
+} from '../utils/vmixTitleTemplates';
 import {
   ActivityEntry,
   AudioCategoryPresets,
@@ -54,6 +58,8 @@ interface SystemHubViewProps {
   mediaItems: MediaItem[];
   seriesList: Series[];
   vmixConfig?: VmixConfig;
+  currentBlock?: ScheduleBlock | null;
+  nextBlock?: ScheduleBlock | null;
   onRestoreTrashEntry: (entry: TrashEntry) => Promise<void>;
   onRelinkMediaPath: (mediaId: string, newPath: string, newDurationSec?: number) => Promise<void>;
   onRelinkSeriesEpisodePath: (
@@ -90,6 +96,8 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
   mediaItems,
   seriesList,
   vmixConfig,
+  currentBlock,
+  nextBlock,
   onRestoreTrashEntry,
   onRelinkMediaPath,
   onRelinkSeriesEpisodePath,
@@ -165,20 +173,47 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
     const slot = titleTemplates[slotKey];
     const label = slotKey === 'nowPlaying' ? 'Estás viendo' : 'A continuación';
     if (visible) {
+      const targetBlk = slotKey === 'nowPlaying' ? currentBlock : nextBlock;
+      const targetIsMusic = isMusicBlock(targetBlk, mediaItems);
+      const cleaned = targetBlk ? cleanDisplayTitle(targetBlk.title) || targetBlk.title : '';
+      const testHeadline = targetBlk
+        ? titleTemplates.showMusicFiller && targetIsMusic
+          ? titleTemplates.musicFillerLabel || 'Espacio Musical'
+          : cleaned
+        : slotKey === 'nowPlaying'
+        ? 'Programa de Prueba'
+        : 'Siguiente Programa';
+      const testSubtitle =
+        slotKey === 'nowPlaying'
+          ? targetBlk
+            ? titleTemplates.showMusicFiller && targetIsMusic
+              ? cleaned
+              : targetBlk.subtitle || 'En emisión'
+            : 'En emisión'
+          : targetBlk
+          ? targetBlk.startTime.slice(0, 5)
+          : '16:00';
+
       if (slot.titleField.trim()) {
-        await setVmixTitleText(
+        const tRes = await setVmixTitleText(
           vmixConfig,
           slot.inputNumber,
           slot.titleField,
-          slotKey === 'nowPlaying' ? 'Ejemplo: Programa Actual' : 'Ejemplo: Siguiente Programa'
+          testHeadline,
+          1
         );
+        if (!tRes.ok) {
+          setNotice(`vMix no aceptó el campo "${slot.titleField}": ${tRes.detail}`);
+          return;
+        }
       }
       if (slot.subtitleField.trim()) {
         await setVmixTitleText(
           vmixConfig,
           slot.inputNumber,
           slot.subtitleField,
-          slotKey === 'nowPlaying' ? 'Canal en vivo' : '16:00'
+          testSubtitle,
+          2
         );
       }
     }
@@ -834,11 +869,24 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                         </label>
                         <select
                           value={slot.inputNumber}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextNum = Number(e.target.value) || slot.inputNumber;
+                            const chosen = vmixDetectedInputs.find((i) => i.number === nextNum);
+                            const fields = chosen?.textFields || [];
+                            const autoTitle = fields.find((f) =>
+                              /titulo|title|headline|programa/i.test(f.name)
+                            )?.name;
+                            const autoSub = fields.find(
+                              (f) =>
+                                f.name !== autoTitle &&
+                                /subtitulo|subtitle|hora|description|desc|detalle/i.test(f.name)
+                            )?.name;
                             updateTitleSlot(meta.key, {
-                              inputNumber: Number(e.target.value) || slot.inputNumber,
-                            })
-                          }
+                              inputNumber: nextNum,
+                              ...(autoTitle ? { titleField: autoTitle } : {}),
+                              ...(autoSub ? { subtitleField: autoSub } : {}),
+                            });
+                          }}
                           className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
                         >
                           {vmixDetectedInputs.map((inp) => (
@@ -901,18 +949,43 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="space-y-1">
-                      <label className="text-[11px] text-slate-400 block">
-                        {meta.timingLabel}
-                      </label>
-                      <input
-                        type="number"
-                        min={meta.key === 'nowPlaying' ? 0 : 10}
-                        max={meta.key === 'nowPlaying' ? 180 : 300}
-                        value={meta.timingValue}
-                        onChange={(e) => meta.onTimingChange(Number(e.target.value))}
-                        className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
-                      />
+                    <div className={`grid gap-2.5 ${meta.key === 'nowPlaying' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-slate-400 block">
+                          {meta.timingLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={meta.key === 'nowPlaying' ? 0 : 10}
+                          max={meta.key === 'nowPlaying' ? 180 : 300}
+                          value={meta.timingValue}
+                          onChange={(e) => meta.onTimingChange(Number(e.target.value))}
+                          className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                      {meta.key === 'nowPlaying' && (
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-slate-400 block">
+                            Repetir cada (min, 0 = 1 vez)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={120}
+                            value={titleTemplates.nowPlayingRepeatMin}
+                            onChange={(e) =>
+                              persistTitleTemplates({
+                                ...titleTemplates,
+                                nowPlayingRepeatMin: Math.max(
+                                  0,
+                                  Math.min(120, Math.round(Number(e.target.value)) || 0)
+                                ),
+                              })
+                            }
+                            className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -978,7 +1051,7 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
               })}
             </div>
 
-            <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -999,8 +1072,29 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                   }
                   className="accent-amber-500"
                 />
-                Ocultar y no activar en cortos / rellenos
+                Ocultar en cortinillas / identificadores
               </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={titleTemplates.showMusicFiller}
+                  onChange={(e) =>
+                    persistTitleTemplates({ ...titleTemplates, showMusicFiller: e.target.checked })
+                  }
+                  className="accent-emerald-500"
+                />
+                En rellenos musicales reutilizar «Estás viendo» como:
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                value={titleTemplates.musicFillerLabel}
+                onChange={(e) =>
+                  persistTitleTemplates({ ...titleTemplates, musicFillerLabel: e.target.value })
+                }
+                placeholder="Espacio Musical"
+                className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white w-44"
+              />
             </div>
           </div>
         </section>

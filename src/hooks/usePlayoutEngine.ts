@@ -43,6 +43,7 @@ import {
   loadV3Settings,
   VmixTitleSlotConfig,
 } from '../utils/v3WorkspacePrefs';
+import { cleanDisplayTitle, isMusicBlock } from '../utils/vmixTitleTemplates';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
@@ -315,9 +316,12 @@ export function usePlayoutEngine({
   const pollBackoffSkipRef = useRef(0);
   const prevVmixConnectedRef = useRef<boolean>(vmixConfig.connectionMode === 'simulator');
   const nowPlayingShownForBlockIdRef = useRef<string | null>(null);
+  const nowPlayingLastElapsedRef = useRef<number | null>(null);
   const upNextShownForBlockIdRef = useRef<string | null>(null);
   const titleHideTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const activeTitleChannelsRef = useRef<Set<number>>(new Set());
+  const mediaItemsRef = useRef<MediaItem[]>(mediaItems);
+  mediaItemsRef.current = mediaItems;
   const [autoStartWaiting, setAutoStartWaiting] = useState(false);
   const vmixStatusRef = useRef(vmixStatus);
   vmixStatusRef.current = vmixStatus;
@@ -787,13 +791,21 @@ export function usePlayoutEngine({
       const inp = Math.max(1, Math.min(200, slot.inputNumber || 2));
       const label = slotKey === 'nowPlaying' ? 'Estás viendo' : 'A continuación';
 
+      let didSetText = false;
       if (slot.titleField.trim()) {
-        const tRes = await setVmixTitleText(cfg, inp, slot.titleField, headline);
-        appendLog('SetText (Título)', { Input: inp, Field: slot.titleField }, tRes.ok, tRes.detail);
+        const tRes = await setVmixTitleText(cfg, inp, slot.titleField, headline, 1);
+        appendLog('SetText (Título)', { Input: inp, Field: slot.titleField, Value: headline }, tRes.ok, tRes.detail);
+        didSetText = true;
       }
       if (slot.subtitleField.trim()) {
-        const sRes = await setVmixTitleText(cfg, inp, slot.subtitleField, subtitle);
-        appendLog('SetText (Subtítulo)', { Input: inp, Field: slot.subtitleField }, sRes.ok, sRes.detail);
+        const sRes = await setVmixTitleText(cfg, inp, slot.subtitleField, subtitle, 2);
+        appendLog('SetText (Subtítulo)', { Input: inp, Field: slot.subtitleField, Value: subtitle }, sRes.ok, sRes.detail);
+        didSetText = true;
+      }
+
+      // Brief settle so vMix finishes painting the updated WPF/GT text before animating the overlay IN
+      if (didSetText && cfg.connectionMode !== 'simulator') {
+        await new Promise((resolve) => setTimeout(resolve, 90));
       }
 
       const inRes = await setVmixOverlayState(cfg, true, ch, inp);
@@ -937,6 +949,7 @@ export function usePlayoutEngine({
       eofTriggeredBlockRef.current = null;
       preloadAttemptedBlockIdRef.current = null;
       nowPlayingShownForBlockIdRef.current = null;
+      nowPlayingLastElapsedRef.current = null;
       upNextShownForBlockIdRef.current = null;
       await clearAllTitleOverlays(true);
       const previousManagedKey = activeManagedKeyRef.current;
@@ -2392,30 +2405,54 @@ export function usePlayoutEngine({
       const curIdx = workingDay.blocks.findIndex((b) => b.id === activeBlk.id);
       const following = workingDay.blocks[curIdx + 1];
 
-      // Automatic Lower-Third Titles ("Estás viendo" & "A continuación") — NEVER during Live, Ads or Bumpers
+      // Automatic Lower-Third Titles ("Estás viendo" & "A continuación") — NEVER during Live or Ads
       if (activeBlk.sourceType !== 'live' && !prev.emergencyActive) {
         const v3Titles = loadV3Settings().titleTemplates;
+        const activeIsMusic = isMusicBlock(activeBlk, mediaItemsRef.current);
         const blockedByCategory =
           (activeBlk.category === 'ad' && v3Titles.hideOnAds) ||
-          (activeBlk.category === 'bumper' && v3Titles.hideOnBumpers);
+          (activeBlk.category === 'bumper' &&
+            v3Titles.hideOnBumpers &&
+            !(v3Titles.showMusicFiller && activeIsMusic));
+
+        if (nowPlayingShownForBlockIdRef.current !== activeBlk.id) {
+          nowPlayingShownForBlockIdRef.current = activeBlk.id;
+          nowPlayingLastElapsedRef.current = null;
+        }
 
         if (!blockedByCategory) {
-          // 1. "Estás viendo" once near entry (skip if close to the end where "A continuación" belongs)
+          const upNextReservedSec =
+            v3Titles.upNext.enabled && following ? v3Titles.upNextLeadSec : 0;
+          const hasRoomBeforeUpNext =
+            remainingBlockSec > upNextReservedSec + v3Titles.nowPlaying.durationSec + 4;
+
+          const lastShownAt = nowPlayingLastElapsedRef.current;
+          const repeatSec = Math.max(0, v3Titles.nowPlayingRepeatMin || 0) * 60;
+          const shouldShowInitial =
+            lastShownAt === null && nextElapsed >= v3Titles.nowPlayingDelaySec;
+          const shouldShowRepeat =
+            lastShownAt !== null && repeatSec > 0 && nextElapsed - lastShownAt >= repeatSec;
+
+          // 1. "Estás viendo" at entry AND optionally repeating every X minutes while the video plays
           if (
             v3Titles.nowPlaying.enabled &&
-            nowPlayingShownForBlockIdRef.current !== activeBlk.id &&
-            nextElapsed >= v3Titles.nowPlayingDelaySec &&
-            remainingBlockSec >
-              (v3Titles.upNext.enabled && following ? v3Titles.upNextLeadSec : 0) +
-                v3Titles.nowPlaying.durationSec +
-                4
+            hasRoomBeforeUpNext &&
+            (shouldShowInitial || shouldShowRepeat)
           ) {
-            nowPlayingShownForBlockIdRef.current = activeBlk.id;
+            nowPlayingLastElapsedRef.current = nextElapsed;
+            const cleanedTitle = cleanDisplayTitle(activeBlk.title) || activeBlk.title;
+            const useMusicLabel = v3Titles.showMusicFiller && activeIsMusic;
+            const headline = useMusicLabel
+              ? v3Titles.musicFillerLabel || 'Espacio Musical'
+              : cleanedTitle;
+            const subtitle = useMusicLabel
+              ? cleanedTitle
+              : activeBlk.subtitle || '';
             void showTitleTemplate(
               'nowPlaying',
               v3Titles.nowPlaying,
-              activeBlk.title,
-              activeBlk.subtitle || '',
+              headline,
+              subtitle,
               v3Titles.nowPlaying.durationSec
             );
           }
@@ -2429,6 +2466,11 @@ export function usePlayoutEngine({
             remainingBlockSec > 2
           ) {
             upNextShownForBlockIdRef.current = activeBlk.id;
+            const nextIsMusic = isMusicBlock(following, mediaItemsRef.current);
+            const nextHeadline =
+              v3Titles.showMusicFiller && nextIsMusic
+                ? v3Titles.musicFillerLabel || 'Espacio Musical'
+                : cleanDisplayTitle(following.title) || following.title;
             const safeDur = Math.max(
               2,
               Math.min(v3Titles.upNext.durationSec, remainingBlockSec - 1)
@@ -2436,7 +2478,7 @@ export function usePlayoutEngine({
             void showTitleTemplate(
               'upNext',
               v3Titles.upNext,
-              following.title,
+              nextHeadline,
               following.startTime.slice(0, 5),
               safeDur
             );

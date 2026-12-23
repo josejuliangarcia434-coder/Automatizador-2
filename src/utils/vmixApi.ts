@@ -689,17 +689,48 @@ export async function setVmixTitleText(
   config: VmixConfig,
   inputRef: number | string,
   selectedName: string,
-  value: string
+  value: string,
+  fallbackIndex?: number
 ): Promise<{ ok: boolean; detail: string }> {
   const field = selectedName.trim();
-  if (!field) {
+  if (!field && fallbackIndex === undefined) {
     return { ok: true, detail: 'Sin campo GT Title configurado' };
   }
-  return sendVmixCommand(config, 'SetText', {
-    Input: String(inputRef),
-    SelectedName: field,
-    Value: value,
-  });
+
+  const primary = field
+    ? await sendVmixCommand(config, 'SetText', {
+        Input: String(inputRef),
+        SelectedName: field,
+        Value: value,
+      })
+    : { ok: false, detail: '' };
+
+  if (primary.ok) return primary;
+
+  // Retry toggling .Text suffix (some vMix XAML/GT versions expect "Titulo.Text" while others use "Titulo")
+  if (field && config.connectionMode !== 'simulator') {
+    const altField = field.toLowerCase().endsWith('.text')
+      ? field.slice(0, -5)
+      : `${field}.Text`;
+    const altRes = await sendVmixCommand(config, 'SetText', {
+      Input: String(inputRef),
+      SelectedName: altField,
+      Value: value,
+    });
+    if (altRes.ok) return altRes;
+  }
+
+  // Final fallback: try SelectedIndex if provided
+  if (fallbackIndex !== undefined && fallbackIndex >= 0 && config.connectionMode !== 'simulator') {
+    const idxRes = await sendVmixCommand(config, 'SetText', {
+      Input: String(inputRef),
+      SelectedIndex: fallbackIndex,
+      Value: value,
+    });
+    if (idxRes.ok) return idxRes;
+  }
+
+  return primary;
 }
 
 /**

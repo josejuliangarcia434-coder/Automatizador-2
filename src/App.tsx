@@ -860,6 +860,8 @@ function BroadcastWorkspace() {
               mediaItems={store.mediaItems}
               seriesList={store.seriesList}
               vmixConfig={store.vmixConfig}
+              currentBlock={engine.currentBlock}
+              nextBlock={engine.nextBlock}
               onRestoreTrashEntry={handleRestoreTrashEntry}
               onRelinkMediaPath={handleRelinkMediaPath}
               onRelinkSeriesEpisodePath={handleRelinkSeriesEpisodePath}

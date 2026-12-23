@@ -7,7 +7,43 @@
  *  - Subtitulo.Text (subtítulo del programa o hora de inicio)
  */
 
+import { MediaItem, ScheduleBlock } from '../types/broadcast';
+
 export type VmixTitleTemplateKind = 'nowPlaying' | 'upNext';
+
+const MEDIA_EXT_RE = /\.(mp4|mov|mkv|avi|ts|m4v|webm|wmv|flv|mpg|mpeg|mp3|wav|aac|ogg|flac)$/i;
+const MUSIC_HINT_RE =
+  /\b(musica|música|musical|music|cancion|canción|canto|cantos|alabanza|alabanzas|adoracion|adoración|coro|himno|himnos|instrumental|pista|audio)\b/i;
+const NON_MUSIC_BUMPER_RE =
+  /\b(cortinilla|ident|identificador|promo|promocional|comercial|spot|publicidad|anuncio|cierre|intro|outro)\b/i;
+
+export function cleanDisplayTitle(raw: string): string {
+  return String(raw || '')
+    .replace(MEDIA_EXT_RE, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function isMusicBlock(
+  block: Pick<ScheduleBlock, 'sourceType' | 'category' | 'title' | 'subtitle' | 'filePath' | 'mediaId'> | null | undefined,
+  mediaItems: MediaItem[] = []
+): boolean {
+  if (!block || block.sourceType === 'live' || block.category === 'ad') return false;
+  const linked = block.mediaId ? mediaItems.find((m) => m.id === block.mediaId) : undefined;
+  const catLabel = (linked?.categoryLabel || '').toLowerCase();
+  if (catLabel && MUSIC_HINT_RE.test(catLabel)) return true;
+
+  const textBlob = `${block.title || ''} ${block.subtitle || ''} ${block.filePath || ''}`;
+  if (MUSIC_HINT_RE.test(textBlob)) return true;
+
+  // Treat filler blocks as music unless explicitly named as a short station ID / promo
+  if (block.sourceType === 'filler' && !NON_MUSIC_BUMPER_RE.test(`${block.title || ''} ${catLabel}`)) {
+    return true;
+  }
+
+  return false;
+}
 
 export function buildNowPlayingXaml(): string {
   return `<?xml version="1.0" encoding="utf-8"?>

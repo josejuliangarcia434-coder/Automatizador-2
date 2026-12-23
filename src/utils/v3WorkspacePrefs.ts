@@ -67,7 +67,10 @@ export interface VmixTitleTemplatesConfig {
   nowPlaying: VmixTitleSlotConfig;
   upNext: VmixTitleSlotConfig;
   nowPlayingDelaySec: number;
+  nowPlayingRepeatMin: number;
   upNextLeadSec: number;
+  showMusicFiller: boolean;
+  musicFillerLabel: string;
   hideOnAds: boolean;
   hideOnBumpers: boolean;
 }
@@ -111,20 +114,23 @@ export const DEFAULT_TITLE_TEMPLATES_CONFIG: VmixTitleTemplatesConfig = {
     enabled: false,
     inputNumber: 2,
     overlayChannel: 2,
-    titleField: '',
-    subtitleField: '',
+    titleField: 'Titulo.Text',
+    subtitleField: 'Subtitulo.Text',
     durationSec: 12,
   },
   upNext: {
     enabled: false,
     inputNumber: 3,
     overlayChannel: 3,
-    titleField: '',
-    subtitleField: '',
+    titleField: 'Titulo.Text',
+    subtitleField: 'Subtitulo.Text',
     durationSec: 12,
   },
   nowPlayingDelaySec: 5,
+  nowPlayingRepeatMin: 10,
   upNextLeadSec: 45,
+  showMusicFiller: true,
+  musicFillerLabel: 'Espacio Musical',
   hideOnAds: true,
   hideOnBumpers: true,
 };
@@ -151,16 +157,29 @@ function sanitizeTitleTemplates(
   raw: Partial<VmixTitleTemplatesConfig> | undefined
 ): VmixTitleTemplatesConfig {
   const delay = Number(raw?.nowPlayingDelaySec);
+  const repeat = Number(raw?.nowPlayingRepeatMin);
   const lead = Number(raw?.upNextLeadSec);
+  const label =
+    typeof raw?.musicFillerLabel === 'string' && raw.musicFillerLabel.trim()
+      ? raw.musicFillerLabel.trim().slice(0, 60)
+      : DEFAULT_TITLE_TEMPLATES_CONFIG.musicFillerLabel;
   return {
     nowPlaying: sanitizeTitleSlot(raw?.nowPlaying, DEFAULT_TITLE_TEMPLATES_CONFIG.nowPlaying),
     upNext: sanitizeTitleSlot(raw?.upNext, DEFAULT_TITLE_TEMPLATES_CONFIG.upNext),
     nowPlayingDelaySec: Number.isFinite(delay)
       ? Math.max(0, Math.min(180, Math.round(delay)))
       : DEFAULT_TITLE_TEMPLATES_CONFIG.nowPlayingDelaySec,
+    nowPlayingRepeatMin: Number.isFinite(repeat)
+      ? Math.max(0, Math.min(120, Math.round(repeat)))
+      : DEFAULT_TITLE_TEMPLATES_CONFIG.nowPlayingRepeatMin,
     upNextLeadSec: Number.isFinite(lead)
       ? Math.max(10, Math.min(300, Math.round(lead)))
       : DEFAULT_TITLE_TEMPLATES_CONFIG.upNextLeadSec,
+    showMusicFiller:
+      typeof raw?.showMusicFiller === 'boolean'
+        ? raw.showMusicFiller
+        : DEFAULT_TITLE_TEMPLATES_CONFIG.showMusicFiller,
+    musicFillerLabel: label,
     hideOnAds: typeof raw?.hideOnAds === 'boolean' ? raw.hideOnAds : DEFAULT_TITLE_TEMPLATES_CONFIG.hideOnAds,
     hideOnBumpers:
       typeof raw?.hideOnBumpers === 'boolean'
