@@ -51,6 +51,11 @@ import {
   cleanDisplayTitle,
   isMusicBlock,
 } from '../utils/vmixTitleTemplates';
+import {
+  loadGraphicsSettings,
+  pushGraphicsEngineState,
+  toPublicGraphicsState,
+} from '../utils/graphicsEngine';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
@@ -326,6 +331,7 @@ export function usePlayoutEngine({
   const nowPlayingLastElapsedRef = useRef<number | null>(null);
   const upNextShownForBlockIdRef = useRef<string | null>(null);
   const titleHideTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const graphicsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeTitleChannelsRef = useRef<Set<number>>(new Set());
   const mediaItemsRef = useRef<MediaItem[]>(mediaItems);
   mediaItemsRef.current = mediaItems;
@@ -774,6 +780,10 @@ export function usePlayoutEngine({
     async (sendOut = true) => {
       titleHideTimersRef.current.forEach((t) => clearTimeout(t));
       titleHideTimersRef.current.clear();
+      if (graphicsHideTimerRef.current) {
+        clearTimeout(graphicsHideTimerRef.current);
+        graphicsHideTimerRef.current = null;
+      }
       const channels = Array.from(activeTitleChannelsRef.current);
       activeTitleChannelsRef.current.clear();
       if (!sendOut || channels.length === 0) return;
@@ -2500,6 +2510,8 @@ export function usePlayoutEngine({
         }
 
         if (!blockedByCategory) {
+          const graphicsCfg = loadGraphicsSettings();
+          const graphicsAuto = Boolean(graphicsCfg.autoSyncLowerThird);
           const bannerDur = isBrowserMode
             ? v3Titles.browserBanner.durationSec
             : v3Titles.nowPlaying.durationSec;
@@ -2513,8 +2525,13 @@ export function usePlayoutEngine({
             ? v3Titles.browserBanner.durationSec
             : v3Titles.upNext.durationSec;
 
-          const upNextReservedSec = upNextEnabled && following ? v3Titles.upNextLeadSec : 0;
-          const hasRoomBeforeUpNext = remainingBlockSec > upNextReservedSec + bannerDur + 4;
+          const effectiveNowEnabled = nowEnabled || graphicsAuto;
+          const effectiveUpNextEnabled = upNextEnabled || graphicsAuto;
+          const effectiveBannerDur = nowEnabled ? bannerDur : graphicsCfg.autoDurationSec;
+          const effectiveUpNextDur = upNextEnabled ? upNextDur : graphicsCfg.autoDurationSec;
+
+          const upNextReservedSec = effectiveUpNextEnabled && following ? v3Titles.upNextLeadSec : 0;
+          const hasRoomBeforeUpNext = remainingBlockSec > upNextReservedSec + effectiveBannerDur + 4;
 
           const lastShownAt = nowPlayingLastElapsedRef.current;
           const repeatSec = Math.max(0, v3Titles.nowPlayingRepeatMin || 0) * 60;
@@ -2523,8 +2540,31 @@ export function usePlayoutEngine({
           const shouldShowRepeat =
             lastShownAt !== null && repeatSec > 0 && nextElapsed - lastShownAt >= repeatSec;
 
+          const pushGraphicsLt = (
+            mode: 'now' | 'music' | 'next',
+            label: string,
+            title: string,
+            sub: string,
+            durationSec: number
+          ) => {
+            if (!graphicsAuto) return;
+            const latest = loadGraphicsSettings();
+            if (!latest.autoSyncLowerThird) return;
+            const pub = toPublicGraphicsState(latest);
+            pub.lowerThird = { ...pub.lowerThird, visible: true, mode, label, title, sub };
+            void pushGraphicsEngineState(vmixConfigRef.current, pub);
+            if (graphicsHideTimerRef.current) clearTimeout(graphicsHideTimerRef.current);
+            graphicsHideTimerRef.current = setTimeout(() => {
+              graphicsHideTimerRef.current = null;
+              const hideLatest = loadGraphicsSettings();
+              const hidePub = toPublicGraphicsState(hideLatest);
+              hidePub.lowerThird = { ...hidePub.lowerThird, visible: false };
+              void pushGraphicsEngineState(vmixConfigRef.current, hidePub);
+            }, Math.max(3, durationSec) * 1000);
+          };
+
           // 1. "Estás viendo" (or "Espacio Musical") at entry AND repeating every X minutes
-          if (nowEnabled && hasRoomBeforeUpNext && (shouldShowInitial || shouldShowRepeat)) {
+          if (effectiveNowEnabled && hasRoomBeforeUpNext && (shouldShowInitial || shouldShowRepeat)) {
             nowPlayingLastElapsedRef.current = nextElapsed;
             const cleanedTitle = cleanDisplayTitle(activeBlk.title) || activeBlk.title;
             const useMusicLabel = v3Titles.showMusicFiller && activeIsMusic;
@@ -2534,29 +2574,38 @@ export function usePlayoutEngine({
             const subtitle = useMusicLabel
               ? cleanedTitle
               : cleanBroadcastSubtitle(activeBlk, mediaItemsRef.current);
-            if (isBrowserMode) {
-              void showBrowserBanner(
-                v3Titles.browserBanner,
-                useMusicLabel ? 'music' : 'now',
-                useMusicLabel ? 'ESTÁS VIENDO' : 'ESTÁS VIENDO',
-                headline,
-                subtitle,
-                bannerDur
-              );
-            } else {
-              void showTitleTemplate(
-                'nowPlaying',
-                v3Titles.nowPlaying,
-                headline,
-                subtitle,
-                bannerDur
-              );
+            if (nowEnabled) {
+              if (isBrowserMode) {
+                void showBrowserBanner(
+                  v3Titles.browserBanner,
+                  useMusicLabel ? 'music' : 'now',
+                  'ESTÁS VIENDO',
+                  headline,
+                  subtitle,
+                  bannerDur
+                );
+              } else {
+                void showTitleTemplate(
+                  'nowPlaying',
+                  v3Titles.nowPlaying,
+                  headline,
+                  subtitle,
+                  bannerDur
+                );
+              }
             }
+            pushGraphicsLt(
+              useMusicLabel ? 'music' : 'now',
+              'ESTÁS VIENDO',
+              headline,
+              subtitle,
+              effectiveBannerDur
+            );
           }
 
           // 2. "A continuación" once before the end of the program when there is a following block
           if (
-            upNextEnabled &&
+            effectiveUpNextEnabled &&
             following &&
             upNextShownForBlockIdRef.current !== activeBlk.id &&
             remainingBlockSec <= v3Titles.upNextLeadSec &&
@@ -2568,25 +2617,34 @@ export function usePlayoutEngine({
               v3Titles.showMusicFiller && nextIsMusic
                 ? v3Titles.musicFillerLabel || 'Espacio Musical'
                 : cleanDisplayTitle(following.title) || following.title;
-            const safeDur = Math.max(2, Math.min(upNextDur, remainingBlockSec - 1));
-            if (isBrowserMode) {
-              void showBrowserBanner(
-                v3Titles.browserBanner,
-                'next',
-                'A CONTINUACIÓN',
-                nextHeadline,
-                following.startTime.slice(0, 5),
-                safeDur
-              );
-            } else {
-              void showTitleTemplate(
-                'upNext',
-                v3Titles.upNext,
-                nextHeadline,
-                following.startTime.slice(0, 5),
-                safeDur
-              );
+            const safeDur = Math.max(2, Math.min(effectiveUpNextDur, remainingBlockSec - 1));
+            if (upNextEnabled) {
+              if (isBrowserMode) {
+                void showBrowserBanner(
+                  v3Titles.browserBanner,
+                  'next',
+                  'A CONTINUACIÓN',
+                  nextHeadline,
+                  following.startTime.slice(0, 5),
+                  safeDur
+                );
+              } else {
+                void showTitleTemplate(
+                  'upNext',
+                  v3Titles.upNext,
+                  nextHeadline,
+                  following.startTime.slice(0, 5),
+                  safeDur
+                );
+              }
             }
+            pushGraphicsLt(
+              'next',
+              'A CONTINUACIÓN',
+              nextHeadline,
+              following.startTime.slice(0, 5),
+              safeDur
+            );
           }
         }
       }

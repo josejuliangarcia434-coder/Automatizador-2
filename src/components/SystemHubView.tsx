@@ -16,11 +16,13 @@ import {
   RotateCcw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Trash2,
   Undo2,
   AlertTriangle,
   Activity,
 } from 'lucide-react';
+import { GraphicsEnginePanel } from './GraphicsEnginePanel';
 import { MediaItem, ScheduleBlock, Series, VmixConfig } from '../types/broadcast';
 import {
   applyVmixTitleTexts,
@@ -116,7 +118,7 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
   onPinChanged,
   onOperationalPrefsChanged,
 }) => {
-  const [subTab, setSubTab] = useState<'broadcast' | 'disk' | 'trash' | 'overlays' | 'pin' | 'activity'>('broadcast');
+  const [subTab, setSubTab] = useState<'broadcast' | 'disk' | 'trash' | 'overlays' | 'graphics' | 'pin' | 'activity'>('broadcast');
   const [notice, setNotice] = useState<string | null>(null);
 
   // Broadcast Day & Audio Presets
@@ -542,6 +544,7 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
               { id: 'disk', label: 'Archivos PC', icon: HardDrive },
               { id: 'trash', label: `Papelera (${trash.length})`, icon: Undo2 },
               { id: 'overlays', label: 'Logo y Títulos', icon: Layers },
+              { id: 'graphics', label: 'Motor Gráfico', icon: Sparkles },
               { id: 'pin', label: 'PIN Cabina', icon: KeyRound },
               { id: 'activity', label: 'Actividad', icon: History },
             ] as const
@@ -1708,6 +1711,16 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
             </div>
           )}
         </section>
+      )}
+
+      {subTab === 'graphics' && (
+        <GraphicsEnginePanel
+          vmixConfig={vmixConfig}
+          currentBlock={currentBlock}
+          nextBlock={nextBlock}
+          mediaItems={mediaItems}
+          onNotice={(msg) => setNotice(msg)}
+        />
       )}
     </div>
   );

@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>CanalFlow — Motor Gráfico en Vivo</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0) !important;
+    background-color: transparent !important;
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    color: #ffffff;
+    user-select: none;
+    pointer-events: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Preview mode dark checkerboard background only when opened with ?preview=1 */
+  html.is-preview, html.is-preview body {
+    background: linear-gradient(135deg, #111827 0%, #0b0f17 60%, #1e293b 100%) !important;
+  }
+
+  #stage {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    transform-origin: top left;
+    overflow: hidden;
+  }
+
+  :root {
+    --accent: #f59e0b;
+    --accent-dark: #d97706;
+    --card-bg: rgba(11, 15, 23, 0.94);
+    --card-border: rgba(255, 255, 255, 0.18);
+  }
+
+  /* ---------- 1. LOWER THIRD (ESTÁS VIENDO / ESPACIO MUSICAL / A CONTINUACIÓN) ---------- */
+  #lt {
+    position: absolute;
+    max-width: 1060px;
+    opacity: 0;
+    transform: translate3d(-44px, 0, 0) scale(var(--lt-scale, 1));
+    transition: opacity 0.45s ease-out, transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    will-change: opacity, transform;
+  }
+  #lt.pos-bottom-left { transform-origin: bottom left; }
+  #lt.pos-bottom-right { transform-origin: bottom right; transform: translate3d(44px, 0, 0) scale(var(--lt-scale, 1)); }
+  #lt.pos-top-left { transform-origin: top left; }
+  #lt.pos-top-right { transform-origin: top right; transform: translate3d(44px, 0, 0) scale(var(--lt-scale, 1)); }
+  #lt.visible { opacity: 1; transform: translate3d(0, 0, 0) scale(var(--lt-scale, 1)); }
+
+  .lt-card {
+    display: flex;
+    align-items: stretch;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    min-width: 300px;
+  }
+  .lt-bar {
+    width: 11px;
+    flex-shrink: 0;
+    background: var(--accent);
+  }
+  .lt-body {
+    padding: 16px 34px 18px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+  }
+  .lt-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 5px;
+  }
+  .lt-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    background: #ef4444;
+    flex-shrink: 0;
+  }
+  .lt-label {
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .lt-title {
+    font-size: 38px;
+    line-height: 1.14;
+    font-weight: 800;
+    color: #ffffff;
+    max-width: 960px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lt-sub {
+    font-size: 22px;
+    line-height: 1.25;
+    font-weight: 500;
+    color: #cbd5e1;
+    margin-top: 3px;
+    max-width: 960px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #lt.mode-music .lt-bar { background: #10b981; }
+  #lt.mode-music .lt-dot { background: #34d399; }
+  #lt.mode-music .lt-label { color: #34d399; }
+
+  #lt.mode-next .lt-bar { background: #0ea5e9; }
+  #lt.mode-next .lt-dot { background: #38bdf8; border-radius: 2px; }
+  #lt.mode-next .lt-label { color: #38bdf8; }
+  #lt.mode-next .lt-sub { color: #fcd34d; font-weight: 700; }
+
+  /* ---------- 2. INDEPENDENT CLOCK & WEATHER ---------- */
+  .float-widget {
+    position: absolute;
+    opacity: 0;
+    transition: opacity 0.35s ease-out, transform 0.35s ease-out;
+    will-change: opacity, transform;
+  }
+  #clockWrap { transform: scale(var(--ck-scale, 1)); }
+  #weatherWrap { transform: scale(var(--wt-scale, 1)); }
+  .float-widget.pos-top-right { transform-origin: top right; }
+  .float-widget.pos-top-left { transform-origin: top left; }
+  .float-widget.pos-bottom-right { transform-origin: bottom right; }
+  .float-widget.pos-bottom-left { transform-origin: bottom left; }
+  .float-widget.visible { opacity: 1; }
+
+  html.is-preview .drag-layer {
+    pointer-events: auto;
+    cursor: grab;
+  }
+  html.is-preview .drag-layer:hover {
+    outline: 2px dashed rgba(251, 191, 36, 0.7);
+    outline-offset: 4px;
+  }
+  html.is-preview .drag-layer.dragging {
+    cursor: grabbing;
+    transition: none !important;
+    outline: 2px solid rgba(251, 191, 36, 1);
+    outline-offset: 4px;
+  }
+
+  .pill-box {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
+  .pill-accent {
+    width: 6px;
+    align-self: stretch;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .clock-inner {
+    padding: 10px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    line-height: 1.1;
+  }
+  .clock-time {
+    font-size: 32px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    color: #ffffff;
+  }
+  .clock-date {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #cbd5e1;
+    margin-top: 2px;
+  }
+
+  .weather-inner {
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .weather-icon {
+    width: 30px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .weather-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+  }
+  .weather-temp {
+    font-size: 28px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: #ffffff;
+  }
+  .weather-meta {
+    font-size: 13px;
+    font-weight: 700;
+    color: #cbd5e1;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    max-width: 210px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---------- 3. RSS NEWS TICKER ---------- */
+  #ticker {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 58px;
+    background: var(--card-bg);
+    border-top: 3px solid var(--accent);
+    display: flex;
+    align-items: stretch;
+    opacity: 0;
+    transform: translate3d(0, 62px, 0);
+    transition: opacity 0.45s ease-out, transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    will-change: opacity, transform;
+  }
+  #ticker.pos-top {
+    top: 0;
+    bottom: auto;
+    border-top: none;
+    border-bottom: 3px solid var(--accent);
+    transform: translate3d(0, -62px, 0);
+  }
+  #ticker.visible { opacity: 1; transform: translate3d(0, 0, 0); }
+
+  .ticker-badge {
+    background: var(--accent);
+    color: #0b0f17;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 18px;
+    font-weight: 900;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    flex-shrink: 0;
+    z-index: 2;
+  }
+  .ticker-badge-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: #0b0f17;
+  }
+  .ticker-viewport {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+  }
+  .ticker-track {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    will-change: transform;
+    animation: cf-marquee var(--ticker-dur, 55s) linear infinite;
+  }
+  .ticker-item {
+    display: inline-flex;
+    align-items: center;
+    font-size: 24px;
+    font-weight: 600;
+    color: #f8fafc;
+    padding-right: 48px;
+  }
+  .ticker-sep {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--accent);
+    margin-right: 22px;
+    flex-shrink: 0;
+  }
+  .ticker-src {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-right: 12px;
+  }
+
+  @keyframes cf-marquee {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(-50%, 0, 0); }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <!-- Independent Weather -->
+  <div id="weatherWrap" class="float-widget drag-layer pos-top-right">
+    <div id="weatherBox" class="pill-box">
+      <div class="pill-accent"></div>
+      <div class="weather-inner">
+        <div id="weatherIcon" class="weather-icon"></div>
+        <div class="weather-text">
+          <div id="weatherTemp" class="weather-temp">--°</div>
+          <div id="weatherMeta" class="weather-meta">CLIMA</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Independent Clock -->
+  <div id="clockWrap" class="float-widget drag-layer pos-top-right">
+    <div id="clockBox" class="pill-box">
+      <div class="pill-accent"></div>
+      <div class="clock-inner">
+        <div id="clockTime" class="clock-time">00:00</div>
+        <div id="clockDate" class="clock-date"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lower Third -->
+  <div id="lt" class="drag-layer pos-bottom-left mode-now">
+    <div class="lt-card">
+      <div class="lt-bar"></div>
+      <div class="lt-body">
+        <div class="lt-meta">
+          <span class="lt-dot"></span>
+          <span id="ltLabel" class="lt-label">ESTÁS VIENDO</span>
+        </div>
+        <div id="ltTitle" class="lt-title"></div>
+        <div id="ltSub" class="lt-sub"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RSS News Ticker -->
+  <div id="ticker" class="drag-layer">
+    <div class="ticker-badge">
+      <span class="ticker-badge-dot"></span>
+      <span id="tickerBadge">NOTICIAS</span>
+    </div>
+    <div class="ticker-viewport">
+      <div id="tickerTrack" class="ticker-track"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var sp = new URLSearchParams(window.location.search);
+  var isPreview = sp.get('preview') === '1';
+  if (isPreview) document.documentElement.classList.add('is-preview');
+
+  // Scale 1920x1080 stage cleanly to any viewport (no distortion)
+  var stage = document.getElementById('stage');
+  var currentScale = 1;
+  function fitStage() {
+    var vw = window.innerWidth || 1920;
+    var vh = window.innerHeight || 1080;
+    var scale = Math.min(vw / 1920, vh / 1080);
+    currentScale = scale || 1;
+    var ox = Math.max(0, (vw - 1920 * scale) / 2);
+    var oy = Math.max(0, (vh - 1080 * scale) / 2);
+    stage.style.transform = 'translate3d(' + ox + 'px,' + oy + 'px,0) scale(' + scale + ')';
+  }
+  fitStage();
+  window.addEventListener('resize', fitStage);
+
+  var elLt = document.getElementById('lt');
+  var elLtLabel = document.getElementById('ltLabel');
+  var elLtTitle = document.getElementById('ltTitle');
+  var elLtSub = document.getElementById('ltSub');
+  var elClockWrap = document.getElementById('clockWrap');
+  var elClockBox = document.getElementById('clockBox');
+  var elClockTime = document.getElementById('clockTime');
+  var elClockDate = document.getElementById('clockDate');
+  var elWeatherWrap = document.getElementById('weatherWrap');
+  var elWeatherBox = document.getElementById('weatherBox');
+  var elWeatherIcon = document.getElementById('weatherIcon');
+  var elWeatherTemp = document.getElementById('weatherTemp');
+  var elWeatherMeta = document.getElementById('weatherMeta');
+  var elTicker = document.getElementById('ticker');
+  var elTickerBadge = document.getElementById('tickerBadge');
+  var elTickerTrack = document.getElementById('tickerTrack');
+
+  var state = {
+    accentColor: '#f59e0b',
+    lowerThird: { visible: false, mode: 'now', label: 'ESTÁS VIENDO', title: '', sub: '', position: 'bottom-left', offsetX: 56, offsetY: 82, scale: 1 },
+    clock: { visible: false, showSeconds: false, showDate: true, hour12: false, position: 'top-right', offsetX: 48, offsetY: 40, scale: 1 },
+    weather: { visible: false, city: '', lat: null, lon: null, unit: 'C', position: 'top-right', offsetX: 250, offsetY: 40, scale: 1 },
+    ticker: { visible: false, badge: 'NOTICIAS', speedSec: 60, feeds: [], customMessages: [], position: 'bottom', offsetY: 0 }
+  };
+
+  var rssItems = [];
+  var lastRssKey = '';
+  var lastRssFetchMs = 0;
+  var lastWeatherKey = '';
+  var lastWeatherFetchMs = 0;
+  var weatherData = null;
+
+  var validPos = { 'bottom-left': 1, 'bottom-right': 1, 'top-left': 1, 'top-right': 1 };
+  var validModes = { now: 1, music: 1, next: 1 };
+  var DAYS_ES = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
+  var MONTHS_ES = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
+
+  function applyColor(hex) {
+    if (typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex)) {
+      document.documentElement.style.setProperty('--accent', hex);
+    }
+  }
+
+  function clampNum(val, min, max, fallback) {
+    var n = Number(val);
+    if (!isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+
+  function applyBoxPlacement(el, pos, offsetX, offsetY) {
+    el.style.left = pos.indexOf('left') !== -1 ? offsetX + 'px' : 'auto';
+    el.style.right = pos.indexOf('right') !== -1 ? offsetX + 'px' : 'auto';
+    el.style.top = pos.indexOf('top') !== -1 ? offsetY + 'px' : 'auto';
+    el.style.bottom = pos.indexOf('bottom') !== -1 ? offsetY + 'px' : 'auto';
+  }
+
+  function renderClock() {
+    if (!state.clock || !state.clock.visible) {
+      elClockWrap.classList.remove('visible');
+      return;
+    }
+    elClockWrap.classList.add('visible');
+    var now = new Date();
+    var h = now.getHours();
+    var m = String(now.getMinutes()).padStart(2, '0');
+    var s = String(now.getSeconds()).padStart(2, '0');
+    var suffix = '';
+    if (state.clock.hour12) {
+      suffix = h >= 12 ? ' PM' : ' AM';
+      h = h % 12 || 12;
+    }
+    elClockTime.textContent = String(h).padStart(2, '0') + ':' + m + (state.clock.showSeconds ? ':' + s : '') + suffix;
+    if (state.clock.showDate) {
+      elClockDate.style.display = 'block';
+      elClockDate.textContent = DAYS_ES[now.getDay()] + ' ' + now.getDate() + ' ' + MONTHS_ES[now.getMonth()];
+    } else {
+      elClockDate.style.display = 'none';
+    }
+  }
+
+  function weatherLabelEs(code) {
+    if (code === 0) return 'Despejado';
+    if (code <= 3) return 'Nublado';
+    if (code === 45 || code === 48) return 'Neblina';
+    if (code >= 51 && code <= 67) return 'Lluvia';
+    if (code >= 71 && code <= 77) return 'Nieve';
+    if (code >= 80 && code <= 82) return 'Chubascos';
+    if (code >= 95) return 'Tormenta';
+    return 'Clima';
+  }
+
+  function setWeatherSvg(code) {
+    // Simple safe inline SVG icon (no innerHTML with dynamic data)
+    while (elWeatherIcon.firstChild) elWeatherIcon.removeChild(elWeatherIcon.firstChild);
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '28');
+    svg.setAttribute('height', '28');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', code === 0 ? '#fbbf24' : code >= 51 ? '#38bdf8' : '#e2e8f0');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    if (code === 0) {
+      var c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', '12'); c.setAttribute('cy', '12'); c.setAttribute('r', '5');
+      svg.appendChild(c);
+    } else {
+      var p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z');
+      svg.appendChild(p);
+    }
+    elWeatherIcon.appendChild(svg);
+  }
+
+  function renderWeather() {
+    var show = Boolean(state.weather && state.weather.visible && (weatherData || isPreview));
+    if (!show) {
+      elWeatherWrap.classList.remove('visible');
+      return;
+    }
+    elWeatherWrap.classList.add('visible');
+    if (!weatherData) {
+      elWeatherTemp.textContent = '--°' + (state.weather.unit === 'F' ? 'F' : 'C');
+      elWeatherMeta.textContent = state.weather.city || 'CLIMA';
+      setWeatherSvg(0);
+      return;
+    }
+    var temp = Math.round(weatherData.temp);
+    elWeatherTemp.textContent = temp + '°' + (state.weather.unit === 'F' ? 'F' : 'C');
+    var cityPart = state.weather.city ? state.weather.city + ' · ' : '';
+    elWeatherMeta.textContent = cityPart + weatherLabelEs(weatherData.code);
+    setWeatherSvg(weatherData.code);
+  }
+
+  function fetchWeatherIfNeeded(force) {
+    var w = state.weather;
+    if (!w || !w.visible || typeof w.lat !== 'number' || typeof w.lon !== 'number') {
+      weatherData = null;
+      renderWeather();
+      return;
+    }
+    var key = w.lat + ',' + w.lon + ',' + (w.unit || 'C');
+    var nowMs = Date.now();
+    if (!force && key === lastWeatherKey && nowMs - lastWeatherFetchMs < 15 * 60 * 1000) return;
+    lastWeatherKey = key;
+    lastWeatherFetchMs = nowMs;
+    var unitParam = w.unit === 'F' ? '&temperature_unit=fahrenheit' : '';
+    fetch('https://api.open-meteo.com/v1/forecast?latitude=' + encodeURIComponent(w.lat) + '&longitude=' + encodeURIComponent(w.lon) + '&current=temperature_2m,weather_code' + unitParam)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (json) {
+        if (!json || !json.current) return;
+        weatherData = { temp: Number(json.current.temperature_2m), code: Number(json.current.weather_code || 0) };
+        renderWeather();
+      })
+      .catch(function () {});
+  }
+
+  function buildTickerDom() {
+    var tk = state.ticker || {};
+    var entries = [];
+    var custom = Array.isArray(tk.customMessages) ? tk.customMessages : [];
+    for (var i = 0; i < custom.length; i++) {
+      var msg = String(custom[i] || '').trim();
+      if (msg) entries.push({ source: '', title: msg });
+    }
+    for (var j = 0; j < rssItems.length; j++) {
+      entries.push(rssItems[j]);
+    }
+    if (entries.length === 0) {
+      entries.push({ source: '', title: 'Configura una fuente RSS o aviso en CanalFlow' });
+    }
+
+    while (elTickerTrack.firstChild) elTickerTrack.removeChild(elTickerTrack.firstChild);
+    // Duplicate entries twice so CSS translate3d(-50%) loops seamlessly
+    for (var pass = 0; pass < 2; pass++) {
+      for (var k = 0; k < entries.length; k++) {
+        var item = entries[k];
+        var span = document.createElement('span');
+        span.className = 'ticker-item';
+        var sep = document.createElement('span');
+        sep.className = 'ticker-sep';
+        span.appendChild(sep);
+        if (item.source) {
+          var src = document.createElement('span');
+          src.className = 'ticker-src';
+          src.textContent = item.source + ':';
+          span.appendChild(src);
+        }
+        var txt = document.createTextNode(item.title);
+        span.appendChild(txt);
+        elTickerTrack.appendChild(span);
+      }
+    }
+    var dur = Math.max(20, Math.min(200, Number(tk.speedSec) || 60));
+    elTickerTrack.style.setProperty('--ticker-dur', dur + 's');
+  }
+
+  function getApiBase() {
+    var b = sp.get('bridge');
+    if (b) return b.replace(/\/+$/, '');
+    if (location.port === '8090' || location.port === '3000') return '';
+    return '';
+  }
+
+  function fetchRssIfNeeded(force) {
+    var tk = state.ticker || {};
+    var feeds = Array.isArray(tk.feeds) ? tk.feeds.filter(Boolean) : [];
+    if (!tk.visible || feeds.length === 0) {
+      rssItems = [];
+      buildTickerDom();
+      return;
+    }
+    var key = feeds.join('|');
+    var nowMs = Date.now();
+    if (!force && key === lastRssKey && nowMs - lastRssFetchMs < 10 * 60 * 1000) return;
+    lastRssKey = key;
+    lastRssFetchMs = nowMs;
+
+    var base = getApiBase();
+    Promise.all(feeds.slice(0, 4).map(function (url) {
+      return fetch(base + '/api/rss?limit=8&url=' + encodeURIComponent(url), { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          if (!j || !Array.isArray(j.items)) return [];
+          return j.items.map(function (it) {
+            return {
+              source: String(it.source || j.source || '').slice(0, 28),
+              title: String(it.title || '').slice(0, 180)
+            };
+          }).filter(function (it) { return it.title; });
+        })
+        .catch(function () { return []; });
+    })).then(function (groups) {
+      var merged = [];
+      for (var i = 0; i < groups.length; i++) {
+        for (var j = 0; j < groups[i].length; j++) merged.push(groups[i][j]);
+      }
+      if (merged.length > 0) rssItems = merged;
+      buildTickerDom();
+    });
+  }
+
+  function applyState(next) {
+    if (!next || typeof next !== 'object') return;
+    state = next;
+    applyColor(state.accentColor);
+
+    var tk = state.ticker || {};
+    var tkVisible = Boolean(tk.visible);
+    var tkPos = tk.position === 'top' ? 'top' : 'bottom';
+    var tkY = clampNum(tk.offsetY, 0, 320, 0);
+
+    var lt = state.lowerThird || {};
+    var ltMode = validModes[lt.mode] ? lt.mode : 'now';
+    var ltPos = validPos[lt.position] ? lt.position : 'bottom-left';
+    var ltX = clampNum(lt.offsetX, 0, 1200, 56);
+    var ltY = clampNum(lt.offsetY, 0, 860, tkVisible && tkPos === 'bottom' && ltPos.indexOf('bottom') !== -1 ? 82 : 48);
+    var ltScale = Math.max(0.55, Math.min(1.5, Number(lt.scale) || 1));
+    var ltTitle = String(lt.title || '').trim();
+    var ltSub = String(lt.sub || '').trim();
+    elLtLabel.textContent = String(lt.label || (ltMode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).trim();
+    elLtTitle.textContent = ltTitle;
+    elLtSub.textContent = ltSub;
+    elLtSub.style.display = ltSub ? 'block' : 'none';
+    elLt.style.setProperty('--lt-scale', String(ltScale));
+    applyBoxPlacement(elLt, ltPos, ltX, ltY);
+    elLt.className = 'drag-layer pos-' + ltPos + ' mode-' + ltMode + (lt.visible && ltTitle ? ' visible' : '');
+
+    var ck = state.clock || {};
+    var ckPos = validPos[ck.position] ? ck.position : 'top-right';
+    var ckX = clampNum(ck.offsetX, 0, 1500, 48);
+    var ckY = clampNum(ck.offsetY, 0, 920, 40);
+    var ckScale = Math.max(0.55, Math.min(1.6, Number(ck.scale) || 1));
+    elClockWrap.style.setProperty('--ck-scale', String(ckScale));
+    applyBoxPlacement(elClockWrap, ckPos, ckX, ckY);
+    elClockWrap.className = 'float-widget drag-layer pos-' + ckPos + (ck.visible ? ' visible' : '');
+    renderClock();
+
+    var wt = state.weather || {};
+    var wtPos = validPos[wt.position] ? wt.position : 'top-right';
+    var wtX = clampNum(wt.offsetX, 0, 1500, 250);
+    var wtY = clampNum(wt.offsetY, 0, 920, 40);
+    var wtScale = Math.max(0.55, Math.min(1.6, Number(wt.scale) || 1));
+    elWeatherWrap.style.setProperty('--wt-scale', String(wtScale));
+    applyBoxPlacement(elWeatherWrap, wtPos, wtX, wtY);
+    elWeatherWrap.className = 'float-widget drag-layer pos-' + wtPos + (wt.visible && (weatherData || isPreview) ? ' visible' : '');
+    renderWeather();
+    fetchWeatherIfNeeded(false);
+
+    elTickerBadge.textContent = String(tk.badge || 'NOTICIAS').slice(0, 24);
+    elTicker.style.top = tkPos === 'top' ? tkY + 'px' : 'auto';
+    elTicker.style.bottom = tkPos === 'bottom' ? tkY + 'px' : 'auto';
+    elTicker.className = 'drag-layer' + (tkPos === 'top' ? ' pos-top' : '') + (tkVisible ? ' visible' : '');
+    buildTickerDom();
+    fetchRssIfNeeded(false);
+  }
+
+  // Interactive drag-and-drop inside preview iframe so user can place each element anywhere
+  if (isPreview) {
+    function bindDrag(el, layerName) {
+      var dragging = false;
+      var startX = 0, startY = 0, baseX = 0, baseY = 0;
+      var activePos = 'bottom-left';
+      el.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        dragging = true;
+        el.classList.add('dragging');
+        el.setPointerCapture && el.setPointerCapture(e.pointerId);
+        startX = e.clientX;
+        startY = e.clientY;
+        var layerObj = state[layerName] || {};
+        if (layerName === 'ticker') {
+          activePos = layerObj.position === 'top' ? 'top' : 'bottom';
+          baseX = 0;
+          baseY = clampNum(layerObj.offsetY, 0, 320, 0);
+        } else {
+          activePos = validPos[layerObj.position] ? layerObj.position : (layerName === 'lowerThird' ? 'bottom-left' : 'top-right');
+          baseX = clampNum(layerObj.offsetX, 0, 1500, layerName === 'weather' ? 250 : 48);
+          baseY = clampNum(layerObj.offsetY, 0, 920, layerName === 'lowerThird' ? 82 : 40);
+        }
+      });
+      el.addEventListener('pointermove', function (e) {
+        if (!dragging) return;
+        var dx = (e.clientX - startX) / currentScale;
+        var dy = (e.clientY - startY) / currentScale;
+        if (layerName === 'ticker') {
+          var nextTkY = clampNum(activePos === 'top' ? baseY + dy : baseY - dy, 0, 320, 0);
+          el.style.top = activePos === 'top' ? nextTkY + 'px' : 'auto';
+          el.style.bottom = activePos === 'bottom' ? nextTkY + 'px' : 'auto';
+          state.ticker.offsetY = nextTkY;
+          return;
+        }
+        var nextX = clampNum(activePos.indexOf('left') !== -1 ? baseX + dx : baseX - dx, 0, 1500, baseX);
+        var nextY = clampNum(activePos.indexOf('top') !== -1 ? baseY + dy : baseY - dy, 0, 920, baseY);
+        applyBoxPlacement(el, activePos, nextX, nextY);
+        if (state[layerName]) {
+          state[layerName].offsetX = nextX;
+          state[layerName].offsetY = nextY;
+        }
+      });
+      function finishDrag() {
+        if (!dragging) return;
+        dragging = false;
+        el.classList.remove('dragging');
+        var layerObj = state[layerName] || {};
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({
+            type: 'canalflow-graphics-move',
+            layer: layerName,
+            offsetX: layerName === 'ticker' ? 0 : clampNum(layerObj.offsetX, 0, 1500, 0),
+            offsetY: clampNum(layerObj.offsetY, 0, layerName === 'ticker' ? 320 : 920, 0)
+          }, '*');
+        }
+      }
+      el.addEventListener('pointerup', finishDrag);
+      el.addEventListener('pointercancel', finishDrag);
+    }
+    bindDrag(elLt, 'lowerThird');
+    bindDrag(elClockWrap, 'clock');
+    bindDrag(elWeatherWrap, 'weather');
+    bindDrag(elTicker, 'ticker');
+  }
+
+  // Listen to preview postMessage from CanalFlow UI (zero network needed inside preview iframe)
+  window.addEventListener('message', function (ev) {
+    if (ev && ev.data && ev.data.type === 'canalflow-graphics-state' && ev.data.state) {
+      applyState(ev.data.state);
+    }
+  });
+
+  // Update clock once per second (lightweight textContent only)
+  setInterval(renderClock, 1000);
+  setInterval(function () { fetchRssIfNeeded(false); }, 60000);
+  setInterval(function () { fetchWeatherIfNeeded(false); }, 60000);
+
+  // Real-time Server-Sent Events (SSE) with gentle fallback polling only if SSE fails
+  var base = getApiBase();
+  var pollTimer = null;
+  function startFallbackPoll() {
+    if (pollTimer) return;
+    pollTimer = setInterval(function () {
+      fetch(base + '/api/graphics', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { if (d && d.accentColor) applyState(d); })
+        .catch(function () {});
+    }, 3000);
+  }
+
+  // Initial fetch
+  fetch(base + '/api/graphics', { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) { if (d && d.accentColor) applyState(d); })
+    .catch(function () {});
+
+  if (!isPreview && typeof EventSource !== 'undefined') {
+    try {
+      var es = new EventSource(base + '/api/graphics/stream');
+      es.onmessage = function (ev) {
+        try {
+          var parsed = JSON.parse(ev.data);
+          if (parsed) applyState(parsed);
+        } catch (e) {}
+      };
+      es.onerror = function () {
+        es.close();
+        startFallbackPoll();
+      };
+    } catch (e) {
+      startFallbackPoll();
+    }
+  } else if (!isPreview) {
+    startFallbackPoll();
+  }
+})();
+</script>
+</body>
+</html>

@@ -72,6 +72,152 @@ function sanitizeBannerState(input) {
   };
 }
 
+let currentGraphicsState = {
+  accentColor: '#f59e0b',
+  lowerThird: {
+    visible: false,
+    mode: 'now',
+    label: 'ESTÁS VIENDO',
+    title: '',
+    sub: '',
+    position: 'bottom-left',
+    offsetX: 56,
+    offsetY: 82,
+    scale: 1,
+  },
+  clock: {
+    visible: false,
+    showSeconds: false,
+    showDate: true,
+    hour12: false,
+    position: 'top-right',
+    offsetX: 48,
+    offsetY: 40,
+    scale: 1,
+  },
+  weather: {
+    visible: false,
+    city: '',
+    lat: null,
+    lon: null,
+    unit: 'C',
+    position: 'top-right',
+    offsetX: 250,
+    offsetY: 40,
+    scale: 1,
+  },
+  ticker: {
+    visible: false,
+    badge: 'NOTICIAS',
+    speedSec: 60,
+    feeds: [],
+    customMessages: [],
+    position: 'bottom',
+    offsetY: 0,
+  },
+  updatedAt: 0,
+};
+
+const graphicsSseClients = new Set();
+
+function sanitizeGraphicsPos(val, fallback) {
+  return val === 'bottom-left' || val === 'bottom-right' || val === 'top-left' || val === 'top-right'
+    ? val
+    : fallback;
+}
+
+function clampGraphicsNum(val, min, max, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
+function clampGraphicsScale(val) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0.55, Math.min(1.6, Number(n.toFixed(2)))) : 1;
+}
+
+function sanitizeGraphicsState(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const lt = src.lowerThird && typeof src.lowerThird === 'object' ? src.lowerThird : {};
+  const ck = src.clock && typeof src.clock === 'object' ? src.clock : {};
+  const wt = src.weather && typeof src.weather === 'object' ? src.weather : {};
+  const tk = src.ticker && typeof src.ticker === 'object' ? src.ticker : {};
+
+  const accentColor =
+    typeof src.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.accentColor)
+      ? src.accentColor
+      : '#f59e0b';
+  const mode = lt.mode === 'music' || lt.mode === 'next' ? lt.mode : 'now';
+  const latNum = typeof wt.lat === 'number' && Number.isFinite(wt.lat) && Math.abs(wt.lat) <= 90 ? wt.lat : null;
+  const lonNum = typeof wt.lon === 'number' && Number.isFinite(wt.lon) && Math.abs(wt.lon) <= 180 ? wt.lon : null;
+
+  const feeds = (Array.isArray(tk.feeds) ? tk.feeds : [])
+    .map((u) => String(u || '').trim())
+    .filter((u) => /^https?:\/\//i.test(u))
+    .slice(0, 6);
+  const customMessages = (Array.isArray(tk.customMessages) ? tk.customMessages : [])
+    .map((m) => String(m || '').trim().slice(0, 220))
+    .filter(Boolean)
+    .slice(0, 12);
+
+  return {
+    accentColor,
+    lowerThird: {
+      visible: Boolean(lt.visible),
+      mode,
+      label: String(lt.label || (mode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).slice(0, 60),
+      title: String(lt.title || '').slice(0, 140),
+      sub: String(lt.sub || '').slice(0, 120),
+      position: sanitizeGraphicsPos(lt.position, 'bottom-left'),
+      offsetX: clampGraphicsNum(lt.offsetX, 0, 1500, 56),
+      offsetY: clampGraphicsNum(lt.offsetY, 0, 920, 82),
+      scale: clampGraphicsScale(lt.scale),
+    },
+    clock: {
+      visible: Boolean(ck.visible),
+      showSeconds: Boolean(ck.showSeconds),
+      showDate: ck.showDate !== false,
+      hour12: Boolean(ck.hour12),
+      position: sanitizeGraphicsPos(ck.position, 'top-right'),
+      offsetX: clampGraphicsNum(ck.offsetX, 0, 1500, 48),
+      offsetY: clampGraphicsNum(ck.offsetY, 0, 920, 40),
+      scale: clampGraphicsScale(ck.scale),
+    },
+    weather: {
+      visible: Boolean(wt.visible),
+      city: String(wt.city || '').slice(0, 80),
+      lat: latNum,
+      lon: lonNum,
+      unit: wt.unit === 'F' ? 'F' : 'C',
+      position: sanitizeGraphicsPos(wt.position, 'top-right'),
+      offsetX: clampGraphicsNum(wt.offsetX, 0, 1500, 250),
+      offsetY: clampGraphicsNum(wt.offsetY, 0, 920, 40),
+      scale: clampGraphicsScale(wt.scale),
+    },
+    ticker: {
+      visible: Boolean(tk.visible),
+      badge: String(tk.badge || 'NOTICIAS').slice(0, 24),
+      speedSec: Math.max(20, Math.min(200, Math.round(Number(tk.speedSec) || 60))),
+      feeds,
+      customMessages,
+      position: tk.position === 'top' ? 'top' : 'bottom',
+      offsetY: clampGraphicsNum(tk.offsetY, 0, 320, 0),
+    },
+    updatedAt: Date.now(),
+  };
+}
+
+function broadcastGraphicsState() {
+  const payload = `data: ${JSON.stringify(currentGraphicsState)}\n\n`;
+  for (const client of graphicsSseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      graphicsSseClients.delete(client);
+    }
+  }
+}
+
 function buildStandaloneBannerHtml() {
   return `<!DOCTYPE html>
 <html lang="es">
@@ -400,6 +546,12 @@ async function performVmixShutdownCleanup(state) {
   }
 
   currentBannerState = { ...currentBannerState, visible: false, updatedAt: Date.now() };
+  currentGraphicsState = {
+    ...currentGraphicsState,
+    lowerThird: { ...currentGraphicsState.lowerThird, visible: false },
+    updatedAt: Date.now(),
+  };
+  broadcastGraphicsState();
 
   // 1. Hide logo & both title overlay channels (1..8 deduplicated)
   const overlayChannels = Array.from(
@@ -641,7 +793,79 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
     return true;
   }
 
+  if (pathname === '/graphics') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const candidates = [
+      path.join(DIST_DIR, 'graphics.html'),
+      path.join(__dirname, '..', 'public', 'graphics.html'),
+    ];
+    const htmlFile = candidates.find((p) => fs.existsSync(p));
+    if (!htmlFile) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('graphics.html no encontrado. Recompila el ejecutable.');
+      return true;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    fs.createReadStream(htmlFile).pipe(res);
+    return true;
+  }
+
+  if (pathname === '/api/graphics/stream') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(`data: ${JSON.stringify(currentGraphicsState)}\n\n`);
+    graphicsSseClients.add(res);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        graphicsSseClients.delete(res);
+      }
+    }, 25000);
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      graphicsSseClients.delete(res);
+    });
+    return true;
+  }
+
+  if (pathname === '/api/graphics') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    if (req.method === 'POST') {
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 64 * 1024) break;
+        chunks.push(chunk);
+      }
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        currentGraphicsState = sanitizeGraphicsState(body);
+        broadcastGraphicsState();
+      } catch {
+        // Ignore malformed body
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify(currentGraphicsState));
+    return true;
+  }
+
   if (pathname === '/api/rss') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     const target = (reqUrl.searchParams.get('url') || '').trim();
     const limit = Math.max(1, Math.min(30, Number(reqUrl.searchParams.get('limit')) || 12));
     if (!target) {

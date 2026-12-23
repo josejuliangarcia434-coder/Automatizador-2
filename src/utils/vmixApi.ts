@@ -1400,6 +1400,89 @@ function sanitizeBanner(input) {
   };
 }
 
+let graphicsState = {
+  accentColor: '#f59e0b',
+  lowerThird: { visible: false, mode: 'now', label: 'ESTÁS VIENDO', title: '', sub: '', position: 'bottom-left', offsetX: 56, offsetY: 82, scale: 1 },
+  clock: { visible: false, showSeconds: false, showDate: true, hour12: false, position: 'top-right', offsetX: 48, offsetY: 40, scale: 1 },
+  weather: { visible: false, city: '', lat: null, lon: null, unit: 'C', position: 'top-right', offsetX: 250, offsetY: 40, scale: 1 },
+  ticker: { visible: false, badge: 'NOTICIAS', speedSec: 60, feeds: [], customMessages: [], position: 'bottom', offsetY: 0 },
+  updatedAt: 0,
+};
+const graphicsSseClients = new Set();
+
+function sanitizePos(v, fb) {
+  return v === 'bottom-left' || v === 'bottom-right' || v === 'top-left' || v === 'top-right' ? v : fb;
+}
+function clampGNum(v, min, max, fb) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fb;
+}
+function clampGScale(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0.55, Math.min(1.6, Number(n.toFixed(2)))) : 1;
+}
+
+function sanitizeGraphics(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const lt = src.lowerThird && typeof src.lowerThird === 'object' ? src.lowerThird : {};
+  const ck = src.clock && typeof src.clock === 'object' ? src.clock : {};
+  const wt = src.weather && typeof src.weather === 'object' ? src.weather : {};
+  const tk = src.ticker && typeof src.ticker === 'object' ? src.ticker : {};
+  const mode = lt.mode === 'music' || lt.mode === 'next' ? lt.mode : 'now';
+  return {
+    accentColor: typeof src.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.accentColor) ? src.accentColor : '#f59e0b',
+    lowerThird: {
+      visible: Boolean(lt.visible),
+      mode,
+      label: String(lt.label || (mode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).slice(0, 60),
+      title: String(lt.title || '').slice(0, 140),
+      sub: String(lt.sub || '').slice(0, 120),
+      position: sanitizePos(lt.position, 'bottom-left'),
+      offsetX: clampGNum(lt.offsetX, 0, 1500, 56),
+      offsetY: clampGNum(lt.offsetY, 0, 920, 82),
+      scale: clampGScale(lt.scale),
+    },
+    clock: {
+      visible: Boolean(ck.visible),
+      showSeconds: Boolean(ck.showSeconds),
+      showDate: ck.showDate !== false,
+      hour12: Boolean(ck.hour12),
+      position: sanitizePos(ck.position, 'top-right'),
+      offsetX: clampGNum(ck.offsetX, 0, 1500, 48),
+      offsetY: clampGNum(ck.offsetY, 0, 920, 40),
+      scale: clampGScale(ck.scale),
+    },
+    weather: {
+      visible: Boolean(wt.visible),
+      city: String(wt.city || '').slice(0, 80),
+      lat: typeof wt.lat === 'number' && Number.isFinite(wt.lat) && Math.abs(wt.lat) <= 90 ? wt.lat : null,
+      lon: typeof wt.lon === 'number' && Number.isFinite(wt.lon) && Math.abs(wt.lon) <= 180 ? wt.lon : null,
+      unit: wt.unit === 'F' ? 'F' : 'C',
+      position: sanitizePos(wt.position, 'top-right'),
+      offsetX: clampGNum(wt.offsetX, 0, 1500, 250),
+      offsetY: clampGNum(wt.offsetY, 0, 920, 40),
+      scale: clampGScale(wt.scale),
+    },
+    ticker: {
+      visible: Boolean(tk.visible),
+      badge: String(tk.badge || 'NOTICIAS').slice(0, 24),
+      speedSec: Math.max(20, Math.min(200, Math.round(Number(tk.speedSec) || 60))),
+      feeds: (Array.isArray(tk.feeds) ? tk.feeds : []).map((u) => String(u || '').trim()).filter((u) => /^https?:\\/\\//i.test(u)).slice(0, 6),
+      customMessages: (Array.isArray(tk.customMessages) ? tk.customMessages : []).map((m) => String(m || '').trim().slice(0, 220)).filter(Boolean).slice(0, 12),
+      position: tk.position === 'top' ? 'top' : 'bottom',
+      offsetY: clampGNum(tk.offsetY, 0, 320, 0),
+    },
+    updatedAt: Date.now(),
+  };
+}
+
+function broadcastGraphics() {
+  const payload = \`data: \${JSON.stringify(graphicsState)}\\n\\n\`;
+  for (const client of graphicsSseClients) {
+    try { client.write(payload); } catch { graphicsSseClients.delete(client); }
+  }
+}
+
 const BANNER_HTML = \`<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8" /><title>CanalFlow Banner</title>
 <style>
@@ -1528,6 +1611,53 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'JSON inválido' }));
       }
+      return;
+    }
+
+    if (pathname === '/graphics') {
+      const localHtml = path.join(process.cwd(), 'graphics.html');
+      if (fs.existsSync(localHtml)) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        fs.createReadStream(localHtml).pipe(res);
+      } else {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Coloca graphics.html en la misma carpeta o usa la URL web con ?bridge=http://127.0.0.1:8090');
+      }
+      return;
+    }
+
+    if (pathname === '/api/graphics/stream') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.write(\`data: \${JSON.stringify(graphicsState)}\\n\\n\`);
+      graphicsSseClients.add(res);
+      const ka = setInterval(() => {
+        try { res.write(': keepalive\\n\\n'); } catch { clearInterval(ka); graphicsSseClients.delete(res); }
+      }, 25000);
+      req.on('close', () => { clearInterval(ka); graphicsSseClients.delete(res); });
+      return;
+    }
+
+    if (pathname === '/api/graphics') {
+      if (req.method === 'POST') {
+        const chunks = [];
+        let total = 0;
+        for await (const chunk of req) {
+          total += chunk.length;
+          if (total > 64 * 1024) break;
+          chunks.push(chunk);
+        }
+        try {
+          graphicsState = sanitizeGraphics(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+          broadcastGraphics();
+        } catch {}
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(graphicsState));
       return;
     }
 
