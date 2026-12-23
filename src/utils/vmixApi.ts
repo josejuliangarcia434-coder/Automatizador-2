@@ -1215,6 +1215,110 @@ export async function pushVmixBannerState(
 }
 
 /**
+ * Saves a base64 RGBA PNG banner locally using alternating A/B filenames
+ * (via Electron IPC when running as desktop app, or via local bridge POST /api/banner-image).
+ * Zero Chromium/CEF usage inside vMix — never interferes with overlays.uno.
+ */
+export async function saveBannerPngDataUrl(
+  config: VmixConfig,
+  dataUrl: string
+): Promise<{ ok: boolean; filePath?: string; detail: string }> {
+  if (config.connectionMode === 'simulator') {
+    return { ok: true, filePath: 'canalflow_banner_sim.png', detail: 'PNG simulado listo' };
+  }
+
+  const desktop = (
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          canalflowDesktop?: {
+            saveBannerPng?: (url: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+          };
+        }).canalflowDesktop
+      : undefined
+  );
+
+  if (desktop?.saveBannerPng) {
+    try {
+      const res = await desktop.saveBannerPng(dataUrl);
+      if (res.ok && res.filePath) {
+        return { ok: true, filePath: res.filePath, detail: `PNG guardado: ${res.filePath}` };
+      }
+      return { ok: false, detail: res.error || 'No se pudo guardar el PNG en la PC.' };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : 'Error guardando PNG local',
+      };
+    }
+  }
+
+  if (config.connectionMode === 'bridge') {
+    const base = (config.bridgeUrl || 'http://127.0.0.1:8090').replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${base}/api/banner-image`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl }),
+        signal: AbortSignal.timeout(4000),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        filePath?: string;
+        error?: string;
+      } | null;
+      if (res.ok && json?.ok && json.filePath) {
+        return { ok: true, filePath: json.filePath, detail: `PNG guardado: ${json.filePath}` };
+      }
+      return {
+        ok: false,
+        detail:
+          json?.error ||
+          'Tu puente local es anterior y no tiene /api/banner-image. Actualiza vmix-bridge.mjs o recompila el ejecutable.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        detail:
+          err instanceof Error
+            ? `No se pudo enviar el PNG al puente local: ${err.message}`
+            : 'No se pudo enviar el PNG al puente local',
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    detail:
+      'Para usar Banner PNG automático en vMix, usa la app de escritorio (.exe) o activa el modo Puente local (vmix-bridge.mjs).',
+  };
+}
+
+export async function createVmixBannerPngInput(
+  config: VmixConfig,
+  dataUrl: string
+): Promise<{ ok: boolean; inputNumber?: number; filePath?: string; detail: string }> {
+  const saved = await saveBannerPngDataUrl(config, dataUrl);
+  if (!saved.ok || !saved.filePath) {
+    return { ok: false, detail: saved.detail };
+  }
+  const addRes = await addVmixLocalAssetInput(config, 'Image', saved.filePath);
+  return { ...addRes, filePath: saved.filePath };
+}
+
+export async function updateVmixBannerPngInput(
+  config: VmixConfig,
+  inputRef: number | string,
+  dataUrl: string
+): Promise<{ ok: boolean; filePath?: string; detail: string }> {
+  const saved = await saveBannerPngDataUrl(config, dataUrl);
+  if (!saved.ok || !saved.filePath) {
+    return { ok: false, detail: saved.detail };
+  }
+  const setRes = await setVmixInputImage(config, inputRef, saved.filePath);
+  return { ok: setRes.ok, filePath: saved.filePath, detail: setRes.detail };
+}
+
+/**
  * Generates a Windows startup batch script (.bat) for operators running via
  * web browser + vmix-bridge.mjs so vMix, the bridge, and CanalFlow start on boot.
  */
@@ -1243,8 +1347,30 @@ export function generateVmixBridgeScript(): string {
   return `// Puente Local vMix para CanalFlow (Node.js 18+)
 // Ejecutar en la PC con vMix: node vmix-bridge.mjs
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const BRIDGE_PORT = 8090;
+let bannerPngSlot = 0;
+
+function saveBannerPng(dataUrl) {
+  const raw = String(dataUrl || '');
+  const prefix = 'data:image/png;base64,';
+  if (!raw.startsWith(prefix)) return { ok: false, error: 'Formato PNG inválido' };
+  const b64 = raw.slice(prefix.length);
+  if (!b64 || b64.length > 6 * 1024 * 1024) return { ok: false, error: 'Imagen fuera de límite' };
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length < 8 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) {
+    return { ok: false, error: 'Firma PNG inválida' };
+  }
+  const dir = path.join(os.tmpdir(), 'canalflow-banners');
+  fs.mkdirSync(dir, { recursive: true });
+  bannerPngSlot = (bannerPngSlot + 1) % 2;
+  const filePath = path.join(dir, bannerPngSlot === 0 ? 'canalflow_banner_a.png' : 'canalflow_banner_b.png');
+  fs.writeFileSync(filePath, buf);
+  return { ok: true, filePath };
+}
 
 let bannerState = {
   visible: false,
@@ -1378,6 +1504,30 @@ const server = http.createServer(async (req, res) => {
       });
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ ok: true, state: bannerState }));
+      return;
+    }
+
+    if (pathname === '/api/banner-image' && req.method === 'POST') {
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 7 * 1024 * 1024) {
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Imagen demasiado grande' }));
+          return;
+        }
+        chunks.push(chunk);
+      }
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const saved = saveBannerPng(body.dataUrl);
+        res.writeHead(saved.ok ? 200 : 400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(saved));
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'JSON inválido' }));
+      }
       return;
     }
 

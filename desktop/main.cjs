@@ -13,6 +13,37 @@ const authorizedMediaFiles = new Set();
 const authorizedMediaDirs = new Set();
 let bridgeServerStatus = { ok: false, port: VMIX_BRIDGE_PORT, error: null };
 let crashRecoveryTimestamps = [];
+let bannerPngSlot = 0;
+
+function saveBannerPngFile(dataUrl) {
+  const raw = String(dataUrl || '');
+  const prefix = 'data:image/png;base64,';
+  if (!raw.startsWith(prefix)) {
+    return { ok: false, error: 'Formato PNG inválido' };
+  }
+  const b64 = raw.slice(prefix.length);
+  if (!b64 || b64.length > 6 * 1024 * 1024) {
+    return { ok: false, error: 'Tamaño de imagen fuera de límite' };
+  }
+  const buf = Buffer.from(b64, 'base64');
+  // Validate PNG signature (89 50 4E 47 0D 0A 1A 0A)
+  if (
+    buf.length < 8 ||
+    buf[0] !== 0x89 ||
+    buf[1] !== 0x50 ||
+    buf[2] !== 0x4e ||
+    buf[3] !== 0x47
+  ) {
+    return { ok: false, error: 'Firma PNG inválida' };
+  }
+  const dir = path.join(app.getPath('userData'), 'banners');
+  fs.mkdirSync(dir, { recursive: true });
+  bannerPngSlot = (bannerPngSlot + 1) % 2;
+  const fileName = bannerPngSlot === 0 ? 'canalflow_banner_a.png' : 'canalflow_banner_b.png';
+  const filePath = path.join(dir, fileName);
+  fs.writeFileSync(filePath, buf);
+  return { ok: true, filePath };
+}
 let currentBannerState = {
   visible: false,
   mode: 'now',
@@ -579,6 +610,34 @@ async function handleSharedGraphicsAndRss(req, res, reqUrl) {
       'Cache-Control': 'no-store',
     });
     res.end(JSON.stringify({ ok: true, state: currentBannerState }));
+    return true;
+  }
+
+  if (pathname === '/api/banner-image' && req.method === 'POST') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > 7 * 1024 * 1024) {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Imagen demasiado grande' }));
+        return true;
+      }
+      chunks.push(chunk);
+    }
+    try {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      const saved = saveBannerPngFile(body.dataUrl);
+      res.writeHead(saved.ok ? 200 : 400, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify(saved));
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'JSON inválido' }));
+    }
     return true;
   }
 
@@ -1227,6 +1286,14 @@ function registerIpcHandlers() {
       return rows;
     } catch {
       return [];
+    }
+  });
+
+  ipcMain.handle('canalflow:save-banner-png', (_event, dataUrl) => {
+    try {
+      return saveBannerPngFile(dataUrl);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'No se pudo guardar el PNG' };
     }
   });
 

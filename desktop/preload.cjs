@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld('canalflowDesktop', {
   syncShutdownState: (payload) => ipcRenderer.send('canalflow:sync-shutdown-state', payload),
   appendAsRunLog: (entry) => ipcRenderer.send('canalflow:append-asrun-log', entry),
   loadAsRunLogs: (limit) => ipcRenderer.invoke('canalflow:load-asrun-logs', limit),
+  saveBannerPng: (dataUrl) => ipcRenderer.invoke('canalflow:save-banner-png', String(dataUrl || '')),
   getBridgeStatus: () => ipcRenderer.invoke('canalflow:get-bridge-status'),
 });

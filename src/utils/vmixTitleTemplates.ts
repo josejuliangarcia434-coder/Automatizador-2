@@ -25,6 +25,50 @@ export function cleanDisplayTitle(raw: string): string {
     .trim();
 }
 
+const INTERNAL_SUBTITLE_RE =
+  /^(playlist\s*:|rotaci[oó]n\s*[·:-]|relleno\s*[·:-]|emisi[oó]n\s+directa|agregado\s+desde|programa\s+(programado|agregado)|emisi[oó]n\s+en\s+horario\s+fijo|tramo\s+\d|id\s+de\s+estaci[oó]n|publicidad\s*[·:-]|interrumpe\s*:|carpeta\s*:?)/i;
+
+/**
+ * Returns a clean, viewer-facing subtitle for on-air banners.
+ * Strips internal scheduling metadata such as folder names, "Playlist: ...",
+ * "Rotación · ...", "Emisión Directa · ...", or category labels.
+ * Keeps real episode tags (e.g. "T1·E04 — Título") and custom descriptions.
+ */
+export function cleanBroadcastSubtitle(
+  block: Pick<ScheduleBlock, 'subtitle' | 'sourceType' | 'mediaId' | 'title'> | null | undefined,
+  mediaItems: MediaItem[] = []
+): string {
+  if (!block) return '';
+  const raw = String(block.subtitle || '').trim();
+  if (!raw) return '';
+
+  // Keep real series episode labels (e.g. "T1·E04 — Capítulo")
+  if (block.sourceType === 'series_episode' || /^T\d+\s*[·.\-]\s*E\d+/i.test(raw)) {
+    return cleanDisplayTitle(raw);
+  }
+
+  // Hide internal scheduling / folder / playlist boilerplate
+  if (INTERNAL_SUBTITLE_RE.test(raw)) return '';
+
+  // Hide subtitle if it merely repeats the media folder / category label
+  const linked = block.mediaId ? mediaItems.find((m) => m.id === block.mediaId) : undefined;
+  const catLabel = (linked?.categoryLabel || '').trim().toLowerCase();
+  if (catLabel && raw.toLowerCase() === catLabel) return '';
+
+  // Also hide if subtitle equals any existing folder/category label in the library
+  const lowerRaw = raw.toLowerCase();
+  const isKnownFolder = mediaItems.some(
+    (m) => m.categoryLabel && m.categoryLabel.trim().toLowerCase() === lowerRaw
+  );
+  if (isKnownFolder) return '';
+
+  // Hide redundant duplicate of the title
+  const cleanedTitle = cleanDisplayTitle(block.title || '').toLowerCase();
+  if (cleanedTitle && cleanDisplayTitle(raw).toLowerCase() === cleanedTitle) return '';
+
+  return cleanDisplayTitle(raw);
+}
+
 export function isMusicBlock(
   block: Pick<ScheduleBlock, 'sourceType' | 'category' | 'title' | 'subtitle' | 'filePath' | 'mediaId'> | null | undefined,
   mediaItems: MediaItem[] = []

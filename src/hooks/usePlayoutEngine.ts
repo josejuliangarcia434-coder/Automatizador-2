@@ -27,13 +27,13 @@ import {
   fetchVmixStatus,
   loadAdPodIntoVmixList,
   preloadVmixInputToPreview,
-  pushVmixBannerState,
   removeVmixInput,
   sendVmixCommand,
   setVmixInputVolume,
   setVmixOverlayState,
   transitionAndEnsureOnAir,
   triggerEmergencyInput,
+  updateVmixBannerPngInput,
   VmixStatusResponse,
 } from '../utils/vmixApi';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
@@ -45,7 +45,12 @@ import {
   VmixBrowserBannerConfig,
   VmixTitleSlotConfig,
 } from '../utils/v3WorkspacePrefs';
-import { cleanDisplayTitle, isMusicBlock } from '../utils/vmixTitleTemplates';
+import { renderBannerPngDataUrl } from '../utils/bannerPngRenderer';
+import {
+  cleanBroadcastSubtitle,
+  cleanDisplayTitle,
+  isMusicBlock,
+} from '../utils/vmixTitleTemplates';
 
 const PLAYOUT_STORAGE_KEY = 'canalflow_playout_live_v2';
 const ASRUN_STORAGE_KEY = 'canalflow_asrun_logs_v1';
@@ -772,17 +777,6 @@ export function usePlayoutEngine({
       const channels = Array.from(activeTitleChannelsRef.current);
       activeTitleChannelsRef.current.clear();
       if (!sendOut || channels.length === 0) return;
-      const v3Titles = loadV3Settings().titleTemplates;
-      if (v3Titles.mode === 'browser' && vmixConfigRef.current.connectionMode === 'bridge') {
-        void pushVmixBannerState(vmixConfigRef.current, v3Titles.browserBanner.inputNumber, {
-          visible: false,
-          mode: 'now',
-          label: '',
-          title: '',
-          sub: '',
-          position: v3Titles.browserBanner.position,
-        });
-      }
       for (const ch of channels) {
         const res = await setVmixOverlayState(vmixConfigRef.current, false, ch);
         appendLog(`OverlayInput${ch}Out`, { Motivo: 'Limpiar título' }, res.ok, res.detail);
@@ -804,25 +798,30 @@ export function usePlayoutEngine({
       const ch = Math.max(1, Math.min(8, bannerCfg.overlayChannel || 2));
       const inp = Math.max(1, Math.min(200, bannerCfg.inputNumber || 5));
 
-      const pushRes = await pushVmixBannerState(cfg, inp, {
-        visible: true,
+      const dataUrl = renderBannerPngDataUrl({
         mode,
         label: labelText,
         title: headline,
-        sub: subtitle,
+        subtitle,
         position: bannerCfg.position,
       });
-      appendLog(
-        'BANNER_UPDATE',
-        { Input: inp, Modo: mode, Titulo: headline },
-        pushRes.ok,
-        pushRes.detail
-      );
+      if (!dataUrl) {
+        appendLog('BANNER_PNG', { Input: inp }, false, 'No se pudo dibujar la imagen PNG.');
+        return;
+      }
 
-      // Brief settle so the Chromium/Web Browser input renders the updated text cleanly
+      const updateRes = await updateVmixBannerPngInput(cfg, inp, dataUrl);
+      appendLog(
+        'SetImage (Banner PNG)',
+        { Input: inp, Modo: mode, Titulo: headline },
+        updateRes.ok,
+        updateRes.detail
+      );
+      if (!updateRes.ok) return;
+
+      // Brief settle so vMix finishes decoding the new PNG before animating the overlay IN
       if (cfg.connectionMode !== 'simulator') {
-        const settleMs = pushRes.detail.includes('por URL') ? 450 : 160;
-        await new Promise((resolve) => setTimeout(resolve, settleMs));
+        await new Promise((resolve) => setTimeout(resolve, 140));
       }
 
       const inRes = await setVmixOverlayState(cfg, true, ch, inp);
@@ -840,16 +839,6 @@ export function usePlayoutEngine({
       const timer = setTimeout(() => {
         titleHideTimersRef.current.delete(ch);
         activeTitleChannelsRef.current.delete(ch);
-        if (cfg.connectionMode === 'bridge') {
-          void pushVmixBannerState(vmixConfigRef.current, inp, {
-            visible: false,
-            mode,
-            label: labelText,
-            title: headline,
-            sub: subtitle,
-            position: bannerCfg.position,
-          });
-        }
         void setVmixOverlayState(vmixConfigRef.current, false, ch).then((outRes) => {
           appendLog(`OverlayInput${ch}Out`, { Banner: labelText }, outRes.ok, outRes.detail);
         });
@@ -2542,7 +2531,9 @@ export function usePlayoutEngine({
             const headline = useMusicLabel
               ? v3Titles.musicFillerLabel || 'Espacio Musical'
               : cleanedTitle;
-            const subtitle = useMusicLabel ? cleanedTitle : activeBlk.subtitle || '';
+            const subtitle = useMusicLabel
+              ? cleanedTitle
+              : cleanBroadcastSubtitle(activeBlk, mediaItemsRef.current);
             if (isBrowserMode) {
               void showBrowserBanner(
                 v3Titles.browserBanner,

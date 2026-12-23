@@ -123,7 +123,7 @@ export const BannerOverlayPage: React.FC = () => {
           showCard ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-6'
         }`}
       >
-        <div className="flex items-stretch rounded-xl overflow-hidden bg-[#0B0F17]/92 border border-white/20 shadow-[0_14px_38px_rgba(0,0,0,0.62)] backdrop-blur-md">
+        <div className="flex items-stretch rounded-xl overflow-hidden bg-[#0B0F17]/95 border border-white/20 shadow-[0_14px_38px_rgba(0,0,0,0.62)]">
           <div className={`w-2.5 shrink-0 bg-gradient-to-b ${accentBar}`} />
           <div className="px-7 py-4 flex flex-col justify-center min-w-[320px]">
             <div className="flex items-center gap-2.5 mb-1">

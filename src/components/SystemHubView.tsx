@@ -1,12 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
-  Copy,
   Download,
   FolderSearch,
-  Globe,
   HardDrive,
   History,
+  Image as ImageIcon,
   KeyRound,
   Layers,
   Lock,
@@ -24,15 +23,19 @@ import {
 } from 'lucide-react';
 import { MediaItem, ScheduleBlock, Series, VmixConfig } from '../types/broadcast';
 import {
-  addVmixBrowserInput,
   applyVmixTitleTexts,
+  createVmixBannerPngInput,
   fetchVmixStatus,
-  getVmixBannerUrl,
-  pushVmixBannerState,
   setVmixOverlayState,
+  updateVmixBannerPngInput,
   VmixInputInfo,
 } from '../utils/vmixApi';
 import {
+  downloadBannerPng,
+  renderBannerPngDataUrl,
+} from '../utils/bannerPngRenderer';
+import {
+  cleanBroadcastSubtitle,
   cleanDisplayTitle,
   downloadVmixTitleXaml,
   isMusicBlock,
@@ -166,31 +169,25 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
     });
   };
 
-  const bannerUrl = useMemo(() => {
-    if (!vmixConfig) return 'http://127.0.0.1:8090/banner';
-    return getVmixBannerUrl(vmixConfig);
-  }, [vmixConfig]);
-
-  const handleCreateBrowserBannerInVmix = async () => {
+  const handleCreatePngBannerInVmix = async () => {
     if (!vmixConfig) return;
     setCreatingBannerInput(true);
     try {
-      const res = await addVmixBrowserInput(vmixConfig, bannerUrl);
+      const activeClean = currentBlock
+        ? cleanDisplayTitle(currentBlock.title) || currentBlock.title
+        : 'Canal en Emisión';
+      const dataUrl = renderBannerPngDataUrl({
+        mode: 'now',
+        label: 'ESTÁS VIENDO',
+        title: activeClean,
+        subtitle: cleanBroadcastSubtitle(currentBlock, mediaItems),
+        position: titleTemplates.browserBanner.position,
+      });
+      const res = await createVmixBannerPngInput(vmixConfig, dataUrl);
       if (res.ok && res.inputNumber) {
         updateBrowserBanner({ inputNumber: res.inputNumber, enabled: true });
-        const activeClean = currentBlock
-          ? cleanDisplayTitle(currentBlock.title) || currentBlock.title
-          : 'Canal en Emisión';
-        await pushVmixBannerState(vmixConfig, res.inputNumber, {
-          visible: true,
-          mode: 'now',
-          label: 'ESTÁS VIENDO',
-          title: activeClean,
-          sub: currentBlock?.subtitle || 'Listo en vMix',
-          position: titleTemplates.browserBanner.position,
-        });
         setNotice(
-          `Banner Browser creado en vMix como Input #${res.inputNumber}. Pulsa «Probar Estás viendo» para verlo al aire.`
+          `Banner PNG creado en vMix como Input #${res.inputNumber} (Imagen nativa, no navegador web).`
         );
       } else {
         setNotice(res.detail);
@@ -200,27 +197,27 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
     }
   };
 
-  const handleCopyBannerUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(bannerUrl);
-      setNotice(`URL copiada: ${bannerUrl}`);
-    } catch {
-      setNotice(`Copia manualmente esta URL: ${bannerUrl}`);
-    }
+  const handleDownloadSampleBannerPng = () => {
+    const activeClean = currentBlock
+      ? cleanDisplayTitle(currentBlock.title) || currentBlock.title
+      : 'Santa Misa Dominical';
+    downloadBannerPng(
+      {
+        mode: 'now',
+        label: 'ESTÁS VIENDO',
+        title: activeClean,
+        subtitle: cleanBroadcastSubtitle(currentBlock, mediaItems),
+        position: titleTemplates.browserBanner.position,
+      },
+      'canalflow_banner_prueba.png'
+    );
+    setNotice('PNG transparente 1920x1080 descargado.');
   };
 
-  const handleTestBrowserBanner = async (mode: 'now' | 'music' | 'next' | 'hide') => {
+  const handleTestPngBanner = async (mode: 'now' | 'music' | 'next' | 'hide') => {
     if (!vmixConfig) return;
     const bb = titleTemplates.browserBanner;
     if (mode === 'hide') {
-      await pushVmixBannerState(vmixConfig, bb.inputNumber, {
-        visible: false,
-        mode: 'now',
-        label: '',
-        title: '',
-        sub: '',
-        position: bb.position,
-      });
       const outRes = await setVmixOverlayState(vmixConfig, false, bb.overlayChannel);
       setNotice(
         outRes.ok
@@ -237,46 +234,42 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
       ? cleanDisplayTitle(nextBlock.title) || nextBlock.title
       : 'Santo Rosario';
 
-    const payload =
+    const opts =
       mode === 'music'
         ? {
-            visible: true,
             mode: 'music' as const,
             label: 'ESTÁS VIENDO',
             title: titleTemplates.musicFillerLabel || 'Espacio Musical',
-            sub: activeClean,
+            subtitle: activeClean,
             position: bb.position,
           }
         : mode === 'next'
         ? {
-            visible: true,
             mode: 'next' as const,
             label: 'A CONTINUACIÓN',
             title: nextClean,
-            sub: nextBlock ? nextBlock.startTime.slice(0, 5) : '16:00',
+            subtitle: nextBlock ? nextBlock.startTime.slice(0, 5) : '16:00',
             position: bb.position,
           }
         : {
-            visible: true,
             mode: 'now' as const,
             label: 'ESTÁS VIENDO',
             title: activeClean,
-            sub: currentBlock?.subtitle || 'En emisión',
+            subtitle: cleanBroadcastSubtitle(currentBlock, mediaItems),
             position: bb.position,
           };
 
-    const pushRes = await pushVmixBannerState(vmixConfig, bb.inputNumber, payload);
-    if (!pushRes.ok) {
-      setNotice(pushRes.detail);
+    const dataUrl = renderBannerPngDataUrl(opts);
+    const setRes = await updateVmixBannerPngInput(vmixConfig, bb.inputNumber, dataUrl);
+    if (!setRes.ok) {
+      setNotice(setRes.detail);
       return;
     }
-    if (pushRes.detail.includes('por URL')) {
-      await new Promise((resolve) => setTimeout(resolve, 450));
-    }
+    await new Promise((resolve) => setTimeout(resolve, 140));
     const inRes = await setVmixOverlayState(vmixConfig, true, bb.overlayChannel, bb.inputNumber);
     setNotice(
       inRes.ok
-        ? `${pushRes.detail} · Overlay ${bb.overlayChannel} en Input #${bb.inputNumber}`
+        ? `Banner PNG actualizado y mostrado en Input #${bb.inputNumber} (Overlay ${bb.overlayChannel}): ${opts.title}`
         : `No se pudo mostrar el overlay: ${inRes.detail}`
     );
   };
@@ -354,8 +347,8 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
           ? targetBlk
             ? titleTemplates.showMusicFiller && targetIsMusic
               ? cleaned
-              : targetBlk.subtitle || 'En emisión'
-            : 'En emisión'
+              : cleanBroadcastSubtitle(targetBlk, mediaItems)
+            : ''
           : targetBlk
           ? targetBlk.startTime.slice(0, 5)
           : '16:00';
@@ -942,8 +935,8 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <Globe className="w-3.5 h-3.5" />
-                  Banner Browser
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Banner PNG
                 </button>
                 <button
                   type="button"
@@ -965,10 +958,10 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 max-w-xl">
                     <div className="text-xs font-semibold text-white">
-                      Un solo Input Web Browser transparente (sin XAML ni nombres de campos)
+                      Un solo Input de Imagen PNG transparente nativa (no navegador web)
                     </div>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      El propio programa dibuja el banner con el nombre real del video y lo actualiza al instante en vMix sin parpadeos.
+                      Genera un PNG 1920x1080 real con el nombre del video y lo actualiza mediante <strong className="text-slate-200">SetImage</strong>. Cero XAML, cero pantalla negra y nunca interfiere con <strong className="text-slate-200">overlays.uno</strong> ni otros títulos web en vMix.
                     </p>
                   </div>
                   <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-100 cursor-pointer shrink-0">
@@ -1000,13 +993,16 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                             : cleanDisplayTitle(currentBlock.title) || currentBlock.title
                           : 'Nombre del programa actual'}
                       </div>
-                      <div className="text-[11px] text-slate-300 truncate">
-                        {currentBlock
+                      {(() => {
+                        const previewSub = currentBlock
                           ? isMusicBlock(currentBlock, mediaItems) && titleTemplates.showMusicFiller
                             ? cleanDisplayTitle(currentBlock.title) || currentBlock.title
-                            : currentBlock.subtitle || 'En emisión'
-                          : 'En emisión'}
-                      </div>
+                            : cleanBroadcastSubtitle(currentBlock, mediaItems)
+                          : '';
+                        return previewSub ? (
+                          <div className="text-[11px] text-slate-300 truncate">{previewSub}</div>
+                        ) : null;
+                      })()}
                     </div>
                   </div>
                   <div className="hidden sm:flex flex-col gap-1.5 shrink-0">
@@ -1014,26 +1010,22 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                       <button
                         type="button"
                         disabled={creatingBannerInput}
-                        onClick={() => void handleCreateBrowserBannerInVmix()}
+                        onClick={() => void handleCreatePngBannerInVmix()}
                         className="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                       >
                         <PlusCircle className="w-3.5 h-3.5" />
-                        {creatingBannerInput ? 'Creando...' : 'Crear Banner en vMix'}
+                        {creatingBannerInput ? 'Creando...' : 'Crear Banner PNG en vMix'}
                       </button>
                     )}
                     <button
                       type="button"
-                      onClick={() => void handleCopyBannerUrl()}
+                      onClick={handleDownloadSampleBannerPng}
                       className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium inline-flex items-center justify-center gap-1.5"
                     >
-                      <Copy className="w-3 h-3" />
-                      Copiar URL
+                      <Download className="w-3 h-3" />
+                      Descargar PNG de prueba
                     </button>
                   </div>
-                </div>
-
-                <div className="text-[11px] font-mono text-slate-400 bg-[#111827] border border-slate-800 rounded-lg px-3 py-2 truncate">
-                  {bannerUrl}
                 </div>
 
                 <div className="sm:hidden flex flex-wrap gap-2">
@@ -1041,20 +1033,20 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                     <button
                       type="button"
                       disabled={creatingBannerInput}
-                      onClick={() => void handleCreateBrowserBannerInVmix()}
+                      onClick={() => void handleCreatePngBannerInVmix()}
                       className="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <PlusCircle className="w-3.5 h-3.5" />
-                      {creatingBannerInput ? 'Creando...' : 'Crear Banner en vMix'}
+                      {creatingBannerInput ? 'Creando...' : 'Crear Banner PNG en vMix'}
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => void handleCopyBannerUrl()}
+                    onClick={handleDownloadSampleBannerPng}
                     className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5"
                   >
-                    <Copy className="w-3.5 h-3.5" />
-                    Copiar URL
+                    <Download className="w-3.5 h-3.5" />
+                    Descargar PNG de prueba
                   </button>
                 </div>
 
@@ -1183,14 +1175,14 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => void handleTestBrowserBanner('now')}
+                      onClick={() => void handleTestPngBanner('now')}
                       className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold"
                     >
                       Probar Estás viendo
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleTestBrowserBanner('music')}
+                      onClick={() => void handleTestPngBanner('music')}
                       className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1"
                     >
                       <Music className="w-3 h-3" />
@@ -1198,14 +1190,14 @@ export const SystemHubView: React.FC<SystemHubViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleTestBrowserBanner('next')}
+                      onClick={() => void handleTestPngBanner('next')}
                       className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-[11px] font-semibold"
                     >
                       Probar A continuación
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleTestBrowserBanner('hide')}
+                      onClick={() => void handleTestPngBanner('hide')}
                       className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-medium"
                     >
                       Ocultar
