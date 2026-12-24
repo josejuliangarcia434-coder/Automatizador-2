@@ -493,6 +493,7 @@
   var validPos = { 'bottom-left': 1, 'bottom-right': 1, 'top-left': 1, 'top-right': 1 };
   var validModes = { now: 1, music: 1, next: 1, live: 1, prayer: 1, alert: 1 };
   var lastWeatherKind = '';
+  var ltClearTimer = null;
   var DAYS_ES = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
   var MONTHS_ES = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
 
@@ -820,13 +821,38 @@
     var ltScale = Math.max(0.55, Math.min(1.5, Number(lt.scale) || 1));
     var ltTitle = String(lt.title || '').trim();
     var ltSub = String(lt.sub || '').trim();
-    elLtLabel.textContent = String(lt.label || (ltMode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).trim();
-    elLtTitle.textContent = ltTitle;
-    elLtSub.textContent = ltSub;
-    elLtSub.style.display = ltSub ? 'block' : 'none';
-    elLt.style.setProperty('--lt-scale', String(ltScale));
-    applyBoxPlacement(elLt, ltPos, ltX, ltY);
-    elLt.className = 'drag-layer pos-' + ltPos + ' mode-' + ltMode + (lt.visible && ltTitle ? ' visible' : '');
+    var ltShouldShow = Boolean(lt.visible && ltTitle);
+    if (ltShouldShow) {
+      if (ltClearTimer) {
+        clearTimeout(ltClearTimer);
+        ltClearTimer = null;
+      }
+      elLtLabel.textContent = String(lt.label || (ltMode === 'next' ? 'A CONTINUACIÓN' : 'ESTÁS VIENDO')).trim();
+      elLtTitle.textContent = ltTitle;
+      elLtSub.textContent = ltSub;
+      elLtSub.style.display = ltSub ? 'block' : 'none';
+      elLt.style.setProperty('--lt-scale', String(ltScale));
+      applyBoxPlacement(elLt, ltPos, ltX, ltY);
+      elLt.className = 'drag-layer pos-' + ltPos + ' mode-' + ltMode + ' visible';
+    } else if (elLt.classList.contains('visible')) {
+      // Keep the exiting card's exact text, color, and position while it fades out
+      elLt.classList.remove('visible');
+      if (ltClearTimer) clearTimeout(ltClearTimer);
+      ltClearTimer = setTimeout(function () {
+        ltClearTimer = null;
+        if (!elLt.classList.contains('visible')) {
+          elLtTitle.textContent = '';
+          elLtSub.textContent = '';
+          elLtSub.style.display = 'none';
+          elLt.style.setProperty('--lt-scale', String(ltScale));
+          applyBoxPlacement(elLt, ltPos, ltX, ltY);
+        }
+      }, 520);
+    } else if (!ltClearTimer) {
+      elLt.style.setProperty('--lt-scale', String(ltScale));
+      applyBoxPlacement(elLt, ltPos, ltX, ltY);
+      elLt.className = 'drag-layer pos-' + ltPos + ' mode-' + ltMode;
+    }
 
     var ck = state.clock || {};
     var ckPos = validPos[ck.position] ? ck.position : 'top-right';

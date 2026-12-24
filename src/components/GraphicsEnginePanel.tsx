@@ -289,6 +289,11 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
   };
 
   const handleTestLowerThird = async (mode: GraphicsLowerThirdMode | 'hide') => {
+    if (manualHideTimerRef.current) {
+      clearTimeout(manualHideTimerRef.current);
+      manualHideTimerRef.current = null;
+    }
+    setActiveTemplateId(null);
     if (mode === 'hide') {
       setPreviewSampleMode(null);
       const next: GraphicsEngineSettings = {

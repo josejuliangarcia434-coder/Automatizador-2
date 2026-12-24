@@ -2561,7 +2561,14 @@ export function usePlayoutEngine({
               graphicsHideTimerRef.current = null;
               const hideLatest = loadGraphicsSettings();
               const hidePub = toPublicGraphicsState(hideLatest);
-              hidePub.lowerThird = { ...hidePub.lowerThird, visible: false };
+              hidePub.lowerThird = {
+                ...hidePub.lowerThird,
+                visible: false,
+                mode,
+                label,
+                title,
+                sub,
+              };
               void pushGraphicsEngineState(vmixConfigRef.current, hidePub);
             }, Math.max(3, durationSec) * 1000);
           };
