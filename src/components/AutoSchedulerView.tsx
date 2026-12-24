@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   FolderOpen,
   GripVertical,
   Layers,
@@ -16,6 +17,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -86,7 +88,7 @@ interface AutoSchedulerViewProps {
   onSaveAdPod: (pod: AdPod, isNew: boolean) => Promise<void>;
   onApplyCatholicPreset?: (
     daysCount: number,
-    options?: { createMissingPlaceholders?: boolean }
+    options?: { createMissingPlaceholders?: boolean; referenceOnly?: boolean }
   ) => Promise<{
     matchedCount: number;
     createdCount: number;
@@ -235,6 +237,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   } | null>(null);
   const pendingFolderRoleRef = useRef<FolderRole | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const templateFileInputRef = useRef<HTMLInputElement | null>(null);
   const inDesktop = isElectronDesktop();
 
   // Manual slot editor state (supports creating AND editing existing slots)
@@ -1373,6 +1376,208 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     return playlists.find((p) => p.id === slot.refId)?.name || slot.guideLabel || 'Playlist eliminada';
   };
 
+  const handleExportTemplateFile = (tpl: DayTemplate) => {
+    const slotLabels: Record<string, string> = {};
+    tpl.slots.forEach((slot) => {
+      slotLabels[slot.id] = resolveRefName(slot);
+    });
+    const payload = {
+      format: 'canalflow-template-v1',
+      exportedAt: new Date().toISOString(),
+      template: tpl,
+      slotLabels,
+    };
+    const slug = tpl.name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'plantilla';
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `canalflow-parrilla-${slug}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setSmartFeedback({
+      type: 'ok',
+      text: `Archivo guardado: canalflow-parrilla-${slug}.json (${tpl.slots.length} franjas con sus horarios y nombres de guía).`,
+    });
+  };
+
+  const handleImportTemplateFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as {
+        format?: string;
+        template?: Partial<DayTemplate>;
+        slotLabels?: Record<string, string>;
+        slots?: unknown;
+        name?: string;
+        daysOfWeek?: number[];
+        autoFillPlaylistId?: string;
+        adWindows?: AdWindowRule[];
+      };
+
+      const rawTpl =
+        parsed && typeof parsed === 'object' && parsed.template && Array.isArray(parsed.template.slots)
+          ? parsed.template
+          : parsed && typeof parsed === 'object' && Array.isArray(parsed.slots)
+            ? (parsed as Partial<DayTemplate>)
+            : null;
+
+      if (!rawTpl || !Array.isArray(rawTpl.slots)) {
+        setSmartFeedback({
+          type: 'warn',
+          text: 'El archivo seleccionado no es una plantilla válida de CanalFlow (.json).',
+        });
+        return;
+      }
+
+      const slotLabels =
+        parsed.slotLabels && typeof parsed.slotLabels === 'object' ? parsed.slotLabels : {};
+
+      let linkedCount = 0;
+      let pendingCount = 0;
+      const seenSlotIds = new Set<string>();
+
+      const validSlots: TemplateSlot[] = rawTpl.slots
+        .filter((s): s is TemplateSlot => Boolean(s && typeof s === 'object' && typeof s.startTime === 'string'))
+        .map((rawSlot, idx) => {
+          const baseId =
+            typeof rawSlot.id === 'string' && rawSlot.id.trim()
+              ? rawSlot.id.trim()
+              : `sl_imp_${idx + 1}`;
+          let slotId = baseId;
+          while (seenSlotIds.has(slotId)) {
+            slotId = generateId('sl');
+          }
+          seenSlotIds.add(slotId);
+
+          const slotType: TemplateSlotType =
+            rawSlot.type === 'series' || rawSlot.type === 'playlist_rotate'
+              ? rawSlot.type
+              : 'fixed_media';
+
+          const rawRef = typeof rawSlot.refId === 'string' ? rawSlot.refId : '';
+          let validRefId = '';
+          if (rawRef) {
+            if (slotType === 'fixed_media' && mediaItems.some((m) => m.id === rawRef)) {
+              validRefId = rawRef;
+            } else if (
+              slotType === 'series' &&
+              seriesList.some((s) => s.id === rawRef && s.episodes.length > 0)
+            ) {
+              validRefId = rawRef;
+            } else if (
+              slotType === 'playlist_rotate' &&
+              playlists.some((p) => p.id === rawRef && p.mediaIds.length > 0)
+            ) {
+              validRefId = rawRef;
+            }
+          }
+
+          if (validRefId) {
+            linkedCount++;
+          } else {
+            pendingCount++;
+          }
+
+          const savedLabel =
+            (typeof rawSlot.guideLabel === 'string' && rawSlot.guideLabel.trim()) ||
+            (typeof rawSlot.id === 'string' && slotLabels[rawSlot.id]?.trim()) ||
+            'Por asignar';
+
+          const validAdPodId =
+            typeof rawSlot.adPodId === 'string' && adPods.some((a) => a.id === rawSlot.adPodId)
+              ? rawSlot.adPodId
+              : '';
+
+          const validDays = Array.isArray(rawSlot.daysOfWeek)
+            ? rawSlot.daysOfWeek.filter((d): d is number => typeof d === 'number' && d >= 0 && d <= 6)
+            : undefined;
+
+          return {
+            id: slotId,
+            startTime: rawSlot.startTime,
+            ...(typeof rawSlot.endTime === 'string' && rawSlot.endTime.trim()
+              ? { endTime: rawSlot.endTime.trim() }
+              : {}),
+            type: slotType,
+            isFixedTime: rawSlot.isFixedTime !== false,
+            refId: validRefId,
+            guideLabel: savedLabel,
+            adPodId: validAdPodId,
+            adBreakIntervalMin:
+              typeof rawSlot.adBreakIntervalMin === 'number' && Number.isFinite(rawSlot.adBreakIntervalMin)
+                ? Math.max(0, Math.round(rawSlot.adBreakIntervalMin))
+                : 0,
+            ...(typeof rawSlot.spotsPerBreak === 'number' && Number.isFinite(rawSlot.spotsPerBreak)
+              ? { spotsPerBreak: Math.max(1, Math.round(rawSlot.spotsPerBreak)) }
+              : {}),
+            ...(validDays && validDays.length > 0 ? { daysOfWeek: validDays } : {}),
+          };
+        });
+
+      const rawAutoFill =
+        typeof rawTpl.autoFillPlaylistId === 'string' ? rawTpl.autoFillPlaylistId : '';
+      const validAutoFill =
+        rawAutoFill && playlists.some((p) => p.id === rawAutoFill && p.mediaIds.length > 0)
+          ? rawAutoFill
+          : '';
+
+      const validTplDays = Array.isArray(rawTpl.daysOfWeek)
+        ? rawTpl.daysOfWeek.filter((d): d is number => typeof d === 'number' && d >= 0 && d <= 6)
+        : [0, 1, 2, 3, 4, 5, 6];
+
+      const validAdWindows: AdWindowRule[] = Array.isArray(rawTpl.adWindows)
+        ? rawTpl.adWindows
+            .filter(
+              (w): w is AdWindowRule =>
+                Boolean(w && typeof w === 'object' && typeof w.startTime === 'string' && typeof w.endTime === 'string')
+            )
+            .map((w) => ({
+              ...w,
+              id: typeof w.id === 'string' && w.id.trim() ? w.id : generateId('adw'),
+              adPodId: adPods.some((a) => a.id === w.adPodId) ? w.adPodId : '',
+            }))
+        : [];
+
+      const fallbackName = file.name.replace(/\.json$/i, '').replace(/[_-]+/g, ' ').trim() || 'Parrilla importada';
+      const imported: DayTemplate = {
+        id: generateId('tpl'),
+        ownerId,
+        name: typeof rawTpl.name === 'string' && rawTpl.name.trim() ? rawTpl.name.trim() : fallbackName,
+        daysOfWeek: validTplDays,
+        slots: validSlots,
+        adWindows: validAdWindows,
+        autoFillPlaylistId: validAutoFill,
+      };
+
+      await onSaveTemplate(imported, true);
+      setSelectedTplId(imported.id);
+      setSmartFeedback({
+        type: pendingCount > 0 ? 'warn' : 'ok',
+        text: `Parrilla "${imported.name}" abierta desde archivo sin crear carpetas vacías: ${validSlots.length} franjas (${linkedCount} vinculadas${pendingCount > 0 ? ` · ${pendingCount} marcadas "Por asignar" con su nombre de guía` : ''}).`,
+      });
+    } catch {
+      setSmartFeedback({
+        type: 'warn',
+        text: 'No se pudo leer el archivo JSON. Verifica que sea una plantilla exportada por CanalFlow.',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const renderRolePicker = (
     role: FolderRole,
     selectedPlaylistId: string,
@@ -1433,6 +1638,13 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         onChange={(e) => void handleBrowserFolderChange(e)}
         className="hidden"
       />
+      <input
+        ref={templateFileInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={(e) => void handleImportTemplateFile(e)}
+        className="hidden"
+      />
 
       <div className="pb-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -1471,10 +1683,10 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         <div className="bg-[#0C111B] border border-emerald-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5 max-w-2xl">
             <div className="text-xs font-semibold text-emerald-200">
-              Cargar guía completa (05:45–23:50) con Gozo/Dolor/Gloria/Luminosos por día
+              Cargar guía de horarios (05:45–23:50) con Gozo/Dolor/Gloria/Luminosos por día
             </div>
             <div className="text-[11px] text-slate-400">
-              Conserva <strong className="text-slate-200">todos los horarios</strong> como guía visual sin crear carpetas ni archivos falsos. Vincula lo que ya tengas y deja el resto marcado como <strong className="text-amber-300">Por asignar</strong> para jalarlo desde Media, Series o Playlists con 1 clic.
+              Crea únicamente una <strong className="text-slate-200">plantilla de referencia</strong> con los horarios exactos, sin carpetas vacías, sin archivos falsos y sin modificar tu programación actual. Después puedes ir jalando tus archivos y guardarla en un archivo para reabrirla cuando quieras.
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1489,17 +1701,18 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                   try {
                     const res = await onApplyCatholicPreset(daysCount, {
                       createMissingPlaceholders: false,
+                      referenceOnly: true,
                     });
                     if (res) {
                       setSelectedTplId(res.templateId);
                       setSmartFeedback({
-                        type: res.unmatchedLabels.length > 0 ? 'warn' : 'ok',
-                        text: `Guía completa cargada en 1 sola plantilla sin crear carpetas ni archivos nuevos: ${res.matchedCount} horarios ya vinculados${res.unmatchedLabels.length > 0 ? ` · ${res.unmatchedLabels.length} horarios quedaron marcados "Por asignar" para que elijas tus videos, series o playlists` : ''}${res.generatedDays > 0 ? ` · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}` : ''}.`,
+                        type: 'ok',
+                        text: `Guía de horarios cargada como referencia (${res.unmatchedLabels.length} franjas "Por asignar"). No se creó ninguna carpeta ni se modificó tu programación.`,
                       });
                     } else {
                       setSmartFeedback({
                         type: 'ok',
-                        text: `Guía completa cargada sin duplicar carpetas.`,
+                        text: 'Guía de horarios cargada como referencia.',
                       });
                     }
                   } finally {
@@ -1509,7 +1722,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               }}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg whitespace-nowrap"
             >
-              Cargar guía completa (sin crear carpetas)
+              Cargar solo guía de horarios (recomendado)
             </button>
             <button
               type="button"
@@ -1521,13 +1734,14 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                   setPresetPromptOpen(false);
                   try {
                     const res = await onApplyCatholicPreset(daysCount, {
-                      createMissingPlaceholders: true,
+                      createMissingPlaceholders: false,
+                      referenceOnly: false,
                     });
                     if (res) {
                       setSelectedTplId(res.templateId);
                       setSmartFeedback({
-                        type: 'ok',
-                        text: `Plantilla única cargada: ${res.matchedCount} vinculados a tus archivos + ${res.createdCount} marcadores nuevos para faltantes · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}.`,
+                        type: res.unmatchedLabels.length > 0 ? 'warn' : 'ok',
+                        text: `Plantilla cargada vinculando solo lo que ya tienes con contenido (sin carpetas vacías): ${res.matchedCount} horarios vinculados${res.unmatchedLabels.length > 0 ? ` · ${res.unmatchedLabels.length} quedaron "Por asignar"` : ''}${res.generatedDays > 0 ? ` · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}` : ''}.`,
                       });
                     }
                   } finally {
@@ -1537,7 +1751,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               }}
               className="px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium rounded-lg whitespace-nowrap"
             >
-              Crear ejemplos faltantes
+              Auto-vincular con lo que ya tengo
             </button>
             <button
               type="button"
@@ -2562,16 +2776,27 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       {/* Templates Editor */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-4 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-xs font-semibold text-slate-300">Plantillas Semanales</h2>
-            <button
-              type="button"
-              onClick={() => void handleCreateTemplate()}
-              className="text-xs text-amber-400 hover:text-amber-300 font-medium inline-flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Nueva Plantilla
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => templateFileInputRef.current?.click()}
+                title="Abrir una parrilla guardada en archivo .json"
+                className="text-xs text-sky-300 hover:text-sky-200 font-medium inline-flex items-center gap-1"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Abrir archivo
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCreateTemplate()}
+                className="text-xs text-amber-400 hover:text-amber-300 font-medium inline-flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nueva Plantilla
+              </button>
+            </div>
           </div>
           {templates.length === 0 ? (
             <div className="bg-[#111827] border border-dashed border-slate-800 rounded-xl p-5 text-center text-xs text-slate-500">
@@ -2713,6 +2938,15 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                     );
                   })}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => handleExportTemplateFile(selectedTpl)}
+                  title="Guardar esta parrilla en un archivo .json para abrirla después"
+                  className="px-2.5 py-1 text-[11px] text-emerald-300 hover:text-emerald-200 bg-emerald-950/30 border border-emerald-700/50 rounded inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Download className="w-3 h-3" />
+                  Guardar archivo
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleDuplicateTemplate(selectedTpl)}

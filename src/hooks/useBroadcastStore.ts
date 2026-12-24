@@ -2867,7 +2867,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
   const applyCatholicPreset = useCallback(
     async (
       daysCount = 7,
-      options?: { createMissingPlaceholders?: boolean }
+      options?: { createMissingPlaceholders?: boolean; referenceOnly?: boolean }
     ): Promise<{
       matchedCount: number;
       createdCount: number;
@@ -2875,13 +2875,17 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
       generatedDays: number;
       templateId: string;
     }> => {
-      const createMissingPlaceholders = Boolean(options?.createMissingPlaceholders);
+      const referenceOnly = options?.referenceOnly ?? !options?.createMissingPlaceholders;
+      const createMissingPlaceholders = referenceOnly
+        ? false
+        : Boolean(options?.createMissingPlaceholders);
       const unified = buildUnifiedCatholicTemplate({
         ownerId: activeOwnerId,
         mediaItems,
         seriesList,
         playlists,
         createMissingPlaceholders,
+        referenceOnly,
       });
 
       const mergeById = <T extends { id: string }>(existing: T[], incoming: T[]): T[] => {
@@ -2898,12 +2902,13 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
       const nextTemplates = mergeById(dayTemplates, [unified.template]);
       // Only merge categories when we actually created new placeholder items — never pollute user's folders otherwise
       const nextCategories =
-        unified.newMediaItems.length > 0
+        !referenceOnly && unified.newMediaItems.length > 0
           ? mergeCategories(mediaCategories, unified.newMediaItems)
           : mediaCategories;
 
-      const gen = unified.template.slots.some((s) => Boolean(s.refId))
-        ? generateScheduleRange({
+      const gen =
+        !referenceOnly && unified.template.slots.some((s) => Boolean(s.refId))
+          ? generateScheduleRange({
               ownerId: activeOwnerId,
               startDateKey: getDateKey(new Date()),
               daysCount: Math.max(1, Math.min(31, Math.round(daysCount))),

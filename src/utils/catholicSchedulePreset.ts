@@ -722,14 +722,16 @@ export function buildUnifiedCatholicTemplate(params: {
   seriesList: Series[];
   playlists: Playlist[];
   createMissingPlaceholders?: boolean;
+  referenceOnly?: boolean;
 }): UnifiedCatholicPresetResult {
   const {
     ownerId,
     mediaItems,
     seriesList,
     playlists,
-    createMissingPlaceholders = false,
+    referenceOnly = false,
   } = params;
+  const createMissingPlaceholders = referenceOnly ? false : Boolean(params.createMissingPlaceholders);
 
   const base = buildCatholicSchedulePreset(ownerId);
   const newMediaItems: MediaItem[] = [];
@@ -737,6 +739,9 @@ export function buildUnifiedCatholicTemplate(params: {
   const newPlaylists: Playlist[] = [];
   const unmatchedLabels: string[] = [];
   let matchedCount = 0;
+
+  const nonEmptySeries = seriesList.filter((s) => s.episodes.length > 0);
+  const nonEmptyPlaylists = playlists.filter((p) => p.mediaIds.length > 0);
 
   const findExistingMedia = (placeholder: MediaItem, keywords: string[]): MediaItem | undefined => {
     const exactId = mediaItems.find((m) => m.id === placeholder.id);
@@ -751,12 +756,12 @@ export function buildUnifiedCatholicTemplate(params: {
   };
 
   const findExistingSeries = (placeholder: Series, keywords: string[]): Series | undefined => {
-    const exactId = seriesList.find((s) => s.id === placeholder.id);
+    const exactId = nonEmptySeries.find((s) => s.id === placeholder.id);
     if (exactId) return exactId;
     const normTitle = normText(placeholder.title);
-    const exactTitle = seriesList.find((s) => normText(s.title) === normTitle);
+    const exactTitle = nonEmptySeries.find((s) => normText(s.title) === normTitle);
     if (exactTitle) return exactTitle;
-    return seriesList.find((s) => {
+    return nonEmptySeries.find((s) => {
       const hay = normText(s.title);
       return keywords.every((kw) => hay.includes(normText(kw)));
     });
@@ -767,16 +772,16 @@ export function buildUnifiedCatholicTemplate(params: {
     keywords: string[],
     preferFiller = false
   ): Playlist | undefined => {
-    const exactId = playlists.find((p) => p.id === placeholder.id);
+    const exactId = nonEmptyPlaylists.find((p) => p.id === placeholder.id);
     if (exactId) return exactId;
     if (preferFiller) {
-      const filler = playlists.find((p) => p.isFillerOnly);
+      const filler = nonEmptyPlaylists.find((p) => p.isFillerOnly);
       if (filler) return filler;
     }
     const normName = normText(placeholder.name);
-    const exactName = playlists.find((p) => normText(p.name) === normName);
+    const exactName = nonEmptyPlaylists.find((p) => normText(p.name) === normName);
     if (exactName) return exactName;
-    return playlists.find((p) => {
+    return nonEmptyPlaylists.find((p) => {
       const hay = normText(p.name);
       return keywords.some((kw) => hay.includes(normText(kw)));
     });
@@ -895,7 +900,9 @@ export function buildUnifiedCatholicTemplate(params: {
   const slots: DayTemplate['slots'] = [];
   for (const spec of specs) {
     let refId = '';
-    if (spec.type === 'fixed_media') {
+    if (referenceOnly) {
+      unmatchedLabels.push(spec.label);
+    } else if (spec.type === 'fixed_media') {
       refId = resolveMediaRef(spec.refPlaceholderId, spec.keywords, spec.label);
     } else if (spec.type === 'series') {
       refId = resolveSeriesRef(spec.refPlaceholderId, spec.keywords, spec.label);
@@ -916,17 +923,21 @@ export function buildUnifiedCatholicTemplate(params: {
     });
   }
 
-  const autoFillPlaylistId = resolvePlaylistRef(
-    'pl_cat_relleno',
-    ['relleno', 'cortinilla', 'bumper'],
-    'Relleno',
-    true
-  );
+  const autoFillPlaylistId = referenceOnly
+    ? ''
+    : resolvePlaylistRef(
+        'pl_cat_relleno',
+        ['relleno', 'cortinilla', 'bumper'],
+        'Relleno',
+        true
+      );
 
   const template: DayTemplate = {
     id: 'tpl_cat_unica',
     ownerId,
-    name: 'Parrilla Regular · Única (05:45–23:50)',
+    name: referenceOnly
+      ? 'Guía Parrilla Regular (05:45–23:50)'
+      : 'Parrilla Regular · Única (05:45–23:50)',
     daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     autoFillPlaylistId,
     adWindows: [],
