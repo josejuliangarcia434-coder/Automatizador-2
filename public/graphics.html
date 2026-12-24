@@ -12,35 +12,35 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: rgba(0, 0, 0, 0) !important;
+    background: transparent !important;
     background-color: transparent !important;
     font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
     color: #ffffff;
     user-select: none;
     pointer-events: none;
-    -webkit-font-smoothing: antialiased;
   }
 
-  /* Preview mode dark checkerboard background only when opened with ?preview=1 */
+  /* Preview mode dark background only when opened with ?preview=1 */
   html.is-preview, html.is-preview body {
-    background: linear-gradient(135deg, #111827 0%, #0b0f17 60%, #1e293b 100%) !important;
+    background: #0f172a !important;
   }
 
   #stage {
-    position: fixed;
+    position: absolute;
     left: 0;
     top: 0;
     width: 1920px;
     height: 1080px;
     transform-origin: top left;
     overflow: hidden;
+    background: transparent;
   }
 
   :root {
     --accent: #f59e0b;
     --accent-dark: #d97706;
     --card-bg: rgba(11, 15, 23, 0.94);
-    --card-border: rgba(255, 255, 255, 0.18);
+    --card-border: rgba(255, 255, 255, 0.22);
   }
 
   /* ---------- 1. LOWER THIRD (ESTÁS VIENDO / ESPACIO MUSICAL / A CONTINUACIÓN) ---------- */
@@ -48,15 +48,20 @@
     position: absolute;
     max-width: 1060px;
     opacity: 0;
-    transform: translate3d(-44px, 0, 0) scale(var(--lt-scale, 1));
-    transition: opacity 0.45s ease-out, transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: opacity, transform;
+    visibility: hidden;
+    transform: translate(-36px, 0) scale(var(--lt-scale, 1));
+    transition: opacity 0.4s ease-out, transform 0.4s ease-out, visibility 0s linear 0.42s;
   }
   #lt.pos-bottom-left { transform-origin: bottom left; }
-  #lt.pos-bottom-right { transform-origin: bottom right; transform: translate3d(44px, 0, 0) scale(var(--lt-scale, 1)); }
+  #lt.pos-bottom-right { transform-origin: bottom right; transform: translate(36px, 0) scale(var(--lt-scale, 1)); }
   #lt.pos-top-left { transform-origin: top left; }
-  #lt.pos-top-right { transform-origin: top right; transform: translate3d(44px, 0, 0) scale(var(--lt-scale, 1)); }
-  #lt.visible { opacity: 1; transform: translate3d(0, 0, 0) scale(var(--lt-scale, 1)); }
+  #lt.pos-top-right { transform-origin: top right; transform: translate(36px, 0) scale(var(--lt-scale, 1)); }
+  #lt.visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(0, 0) scale(var(--lt-scale, 1));
+    transition: opacity 0.4s ease-out, transform 0.4s ease-out, visibility 0s linear 0s;
+  }
 
   .lt-card {
     display: flex;
@@ -64,7 +69,6 @@
     background: var(--card-bg);
     border: 1px solid var(--card-border);
     border-radius: 12px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     overflow: hidden;
     min-width: 300px;
   }
@@ -154,8 +158,8 @@
   .float-widget {
     position: absolute;
     opacity: 0;
-    transition: opacity 0.35s ease-out, transform 0.35s ease-out;
-    will-change: opacity, transform;
+    visibility: hidden;
+    transition: opacity 0.32s ease-out, visibility 0s linear 0.34s;
   }
   #clockWrap { transform: scale(var(--ck-scale, 1)); }
   #weatherWrap { transform: scale(var(--wt-scale, 1)); }
@@ -163,7 +167,11 @@
   .float-widget.pos-top-left { transform-origin: top left; }
   .float-widget.pos-bottom-right { transform-origin: bottom right; }
   .float-widget.pos-bottom-left { transform-origin: bottom left; }
-  .float-widget.visible { opacity: 1; }
+  .float-widget.visible {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.32s ease-out, visibility 0s linear 0s;
+  }
 
   html.is-preview .drag-layer {
     pointer-events: auto;
@@ -184,7 +192,6 @@
     background: var(--card-bg);
     border: 1px solid var(--card-border);
     border-radius: 10px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
     display: flex;
     align-items: center;
     overflow: hidden;
@@ -250,19 +257,19 @@
     to { transform: rotate(360deg); }
   }
   @keyframes cf-wx-drift {
-    0%, 100% { transform: translate3d(-1.5px, 0, 0); }
-    50% { transform: translate3d(1.8px, 0, 0); }
+    0%, 100% { transform: translate(-1.5px, 0); }
+    50% { transform: translate(1.8px, 0); }
   }
   @keyframes cf-wx-rain {
-    0% { opacity: 0; transform: translate3d(0, -1px, 0); }
+    0% { opacity: 0; transform: translate(0, -1px); }
     25% { opacity: 1; }
-    100% { opacity: 0; transform: translate3d(-2px, 8px, 0); }
+    100% { opacity: 0; transform: translate(-2px, 8px); }
   }
   @keyframes cf-wx-snow {
-    0% { opacity: 0; transform: translate3d(-1px, -1px, 0); }
+    0% { opacity: 0; transform: translate(-1px, -1px); }
     30% { opacity: 1; }
-    70% { opacity: 1; transform: translate3d(1.8px, 4px, 0); }
-    100% { opacity: 0; transform: translate3d(-0.5px, 8px, 0); }
+    70% { opacity: 1; transform: translate(1.8px, 4px); }
+    100% { opacity: 0; transform: translate(-0.5px, 8px); }
   }
   @keyframes cf-wx-flash {
     0%, 62%, 70%, 100% { opacity: 0.12; }
@@ -304,18 +311,23 @@
     display: flex;
     align-items: stretch;
     opacity: 0;
-    transform: translate3d(0, 62px, 0);
-    transition: opacity 0.45s ease-out, transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: opacity, transform;
+    visibility: hidden;
+    transform: translate(0, 62px);
+    transition: opacity 0.4s ease-out, transform 0.4s ease-out, visibility 0s linear 0.42s;
   }
   #ticker.pos-top {
     top: 0;
     bottom: auto;
     border-top: none;
     border-bottom: 3px solid var(--accent);
-    transform: translate3d(0, -62px, 0);
+    transform: translate(0, -62px);
   }
-  #ticker.visible { opacity: 1; transform: translate3d(0, 0, 0); }
+  #ticker.visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(0, 0);
+    transition: opacity 0.4s ease-out, transform 0.4s ease-out, visibility 0s linear 0s;
+  }
 
   .ticker-badge {
     background: var(--accent);
@@ -348,7 +360,6 @@
     display: flex;
     align-items: center;
     white-space: nowrap;
-    will-change: transform;
     animation: cf-marquee var(--ticker-dur, 55s) linear infinite;
   }
   .ticker-item {
@@ -378,8 +389,8 @@
   }
 
   @keyframes cf-marquee {
-    0% { transform: translate3d(0, 0, 0); }
-    100% { transform: translate3d(-50%, 0, 0); }
+    0% { transform: translate(0, 0); }
+    100% { transform: translate(-50%, 0); }
   }
 </style>
 </head>
@@ -451,9 +462,17 @@
     var vh = window.innerHeight || 1080;
     var scale = Math.min(vw / 1920, vh / 1080);
     currentScale = scale || 1;
-    var ox = Math.max(0, (vw - 1920 * scale) / 2);
-    var oy = Math.max(0, (vh - 1080 * scale) / 2);
-    stage.style.transform = 'translate3d(' + ox + 'px,' + oy + 'px,0) scale(' + scale + ')';
+    if (Math.abs(scale - 1) < 0.002) {
+      stage.style.left = '0px';
+      stage.style.top = '0px';
+      stage.style.transform = 'none';
+      return;
+    }
+    var ox = Math.max(0, Math.round((vw - 1920 * scale) / 2));
+    var oy = Math.max(0, Math.round((vh - 1080 * scale) / 2));
+    stage.style.left = ox + 'px';
+    stage.style.top = oy + 'px';
+    stage.style.transform = 'scale(' + scale + ')';
   }
   fitStage();
   window.addEventListener('resize', fitStage);
@@ -488,6 +507,7 @@
   var lastRssFetchMs = 0;
   var lastWeatherKey = '';
   var lastWeatherFetchMs = 0;
+  var lastWeatherRefreshToken = 0;
   var weatherData = null;
 
   var validPos = { 'bottom-left': 1, 'bottom-right': 1, 'top-left': 1, 'top-right': 1 };
@@ -667,30 +687,34 @@
   }
 
   function renderWeather() {
-    var previewCode = isPreview && state.weather && typeof state.weather.previewCode === 'number'
-      ? state.weather.previewCode
-      : null;
-    var show = Boolean(state.weather && state.weather.visible && (weatherData || isPreview));
-    if (!show) {
+    var w = state.weather;
+    if (!w || !w.visible) {
       elWeatherWrap.classList.remove('visible');
       return;
     }
-    elWeatherWrap.classList.add('visible');
+    var previewCode = isPreview && typeof w.previewCode === 'number' ? w.previewCode : null;
     if (previewCode !== null) {
-      elWeatherTemp.textContent = (state.weather.unit === 'F' ? '72°F' : '22°C');
-      elWeatherMeta.textContent = (state.weather.city ? state.weather.city + ' · ' : '') + weatherLabelEs(previewCode);
+      elWeatherWrap.classList.add('visible');
+      elWeatherTemp.textContent = w.unit === 'F' ? '72°F' : '22°C';
+      elWeatherMeta.textContent = (w.city ? w.city + ' · ' : '') + weatherLabelEs(previewCode);
       setWeatherSvg(previewCode);
       return;
     }
     if (!weatherData) {
-      elWeatherTemp.textContent = '--°' + (state.weather.unit === 'F' ? 'F' : 'C');
-      elWeatherMeta.textContent = state.weather.city || 'CLIMA';
-      setWeatherSvg(0);
+      if (isPreview || w.city) {
+        elWeatherWrap.classList.add('visible');
+        elWeatherTemp.textContent = '--°' + (w.unit === 'F' ? 'F' : 'C');
+        elWeatherMeta.textContent = w.city || 'CLIMA';
+        setWeatherSvg(0);
+      } else {
+        elWeatherWrap.classList.remove('visible');
+      }
       return;
     }
+    elWeatherWrap.classList.add('visible');
     var temp = Math.round(weatherData.temp);
-    elWeatherTemp.textContent = temp + '°' + (state.weather.unit === 'F' ? 'F' : 'C');
-    var cityPart = state.weather.city ? state.weather.city + ' · ' : '';
+    elWeatherTemp.textContent = temp + '°' + (w.unit === 'F' ? 'F' : 'C');
+    var cityPart = w.city ? w.city + ' · ' : '';
     elWeatherMeta.textContent = cityPart + weatherLabelEs(weatherData.code);
     setWeatherSvg(weatherData.code);
   }
@@ -698,17 +722,23 @@
   function fetchWeatherIfNeeded(force) {
     var w = state.weather;
     if (!w || !w.visible || typeof w.lat !== 'number' || typeof w.lon !== 'number') {
-      weatherData = null;
+      if (!w || typeof w.lat !== 'number' || typeof w.lon !== 'number') weatherData = null;
       renderWeather();
       return;
     }
+    var token = Number(w.refreshToken || 0);
+    var tokenChanged = token > 0 && token !== lastWeatherRefreshToken;
     var key = w.lat + ',' + w.lon + ',' + (w.unit || 'C');
     var nowMs = Date.now();
-    if (!force && key === lastWeatherKey && nowMs - lastWeatherFetchMs < 15 * 60 * 1000) return;
+    if (!force && !tokenChanged && key === lastWeatherKey && nowMs - lastWeatherFetchMs < 10 * 60 * 1000) {
+      renderWeather();
+      return;
+    }
     lastWeatherKey = key;
     lastWeatherFetchMs = nowMs;
+    if (tokenChanged) lastWeatherRefreshToken = token;
     var unitParam = w.unit === 'F' ? '&temperature_unit=fahrenheit' : '';
-    fetch('https://api.open-meteo.com/v1/forecast?latitude=' + encodeURIComponent(w.lat) + '&longitude=' + encodeURIComponent(w.lon) + '&current=temperature_2m,weather_code' + unitParam)
+    fetch('https://api.open-meteo.com/v1/forecast?latitude=' + encodeURIComponent(w.lat) + '&longitude=' + encodeURIComponent(w.lon) + '&current=temperature_2m,weather_code' + unitParam, { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (json) {
         if (!json || !json.current) return;
@@ -780,7 +810,7 @@
     lastRssFetchMs = nowMs;
 
     var base = getApiBase();
-    Promise.all(feeds.slice(0, 4).map(function (url) {
+    Promise.all(feeds.slice(0, 12).map(function (url) {
       return fetch(base + '/api/rss?limit=8&url=' + encodeURIComponent(url), { cache: 'no-store' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (j) {
@@ -871,9 +901,9 @@
     var wtScale = Math.max(0.55, Math.min(1.6, Number(wt.scale) || 1));
     elWeatherWrap.style.setProperty('--wt-scale', String(wtScale));
     applyBoxPlacement(elWeatherWrap, wtPos, wtX, wtY);
-    elWeatherWrap.className = 'float-widget drag-layer pos-' + wtPos + (wt.visible && (weatherData || isPreview) ? ' visible' : '');
-    renderWeather();
+    elWeatherWrap.className = 'float-widget drag-layer pos-' + wtPos;
     fetchWeatherIfNeeded(false);
+    renderWeather();
 
     elTickerBadge.textContent = String(tk.badge || 'NOTICIAS').slice(0, 24);
     elTicker.style.top = tkPos === 'top' ? tkY + 'px' : 'auto';

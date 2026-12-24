@@ -2530,7 +2530,9 @@ export function usePlayoutEngine({
           const effectiveBannerDur = nowEnabled ? bannerDur : graphicsCfg.autoDurationSec;
           const effectiveUpNextDur = upNextEnabled ? upNextDur : graphicsCfg.autoDurationSec;
 
-          const upNextReservedSec = effectiveUpNextEnabled && following ? v3Titles.upNextLeadSec : 0;
+          const followingIsMusic = Boolean(following && isMusicBlock(following, mediaItemsRef.current));
+          const upNextReservedSec =
+            effectiveUpNextEnabled && following && !followingIsMusic ? v3Titles.upNextLeadSec : 0;
           const hasRoomBeforeUpNext = remainingBlockSec > upNextReservedSec + effectiveBannerDur + 4;
 
           const lastShownAt = nowPlayingLastElapsedRef.current;
@@ -2613,20 +2615,17 @@ export function usePlayoutEngine({
             );
           }
 
-          // 2. "A continuación" once before the end of the program when there is a following block
+          // 2. "A continuación" once before the end of the program when the following block is NOT music/alabanzas/cantos
           if (
             effectiveUpNextEnabled &&
             following &&
+            !followingIsMusic &&
             upNextShownForBlockIdRef.current !== activeBlk.id &&
             remainingBlockSec <= v3Titles.upNextLeadSec &&
             remainingBlockSec > 2
           ) {
             upNextShownForBlockIdRef.current = activeBlk.id;
-            const nextIsMusic = isMusicBlock(following, mediaItemsRef.current);
-            const nextHeadline =
-              v3Titles.showMusicFiller && nextIsMusic
-                ? v3Titles.musicFillerLabel || 'Espacio Musical'
-                : cleanDisplayTitle(following.title) || following.title;
+            const nextHeadline = cleanDisplayTitle(following.title) || following.title;
             const safeDur = Math.max(2, Math.min(effectiveUpNextDur, remainingBlockSec - 1));
             if (upNextEnabled) {
               if (isBrowserMode) {

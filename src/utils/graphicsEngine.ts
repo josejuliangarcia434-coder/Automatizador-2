@@ -5,14 +5,11 @@ export type GraphicsVmixEndpointConfig = Pick<VmixConfig, 'connectionMode' | 'br
 export type GraphicsPosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
 export type GraphicsLowerThirdMode = 'now' | 'music' | 'next' | 'live' | 'prayer' | 'alert';
 
-export interface GraphicsLiveTemplate {
+export interface GraphicsFeedItem {
   id: string;
   name: string;
-  mode: GraphicsLowerThirdMode;
-  label: string;
-  title: string;
-  sub: string;
-  durationSec: number; // 0 = permanecer fijo hasta pulsar Ocultar
+  url: string;
+  description?: string;
 }
 
 export interface GraphicsLowerThirdState {
@@ -48,6 +45,7 @@ export interface GraphicsWeatherState {
   offsetX: number;
   offsetY: number;
   scale: number;
+  refreshToken?: number;
 }
 
 export interface GraphicsTickerState {
@@ -74,65 +72,8 @@ export interface GraphicsEngineSettings extends GraphicsEngineState {
   autoDurationSec: number;
   autoDelaySec: number;
   autoRepeatMin: number;
-  customTemplates: GraphicsLiveTemplate[];
+  feedLibrary: GraphicsFeedItem[];
 }
-
-export const DEFAULT_LIVE_TEMPLATES: GraphicsLiveTemplate[] = [
-  {
-    id: 'tpl-live-main',
-    name: 'Transmisión en Vivo',
-    mode: 'live',
-    label: 'EN VIVO',
-    title: 'Santa Misa Dominical',
-    sub: 'Desde la Catedral Metropolitana',
-    durationSec: 0,
-  },
-  {
-    id: 'tpl-guest',
-    name: 'Invitado / Expositor',
-    mode: 'now',
-    label: 'INVITADO ESPECIAL',
-    title: 'P. Juan Pérez',
-    sub: 'Párroco invitado · Reflexión del día',
-    durationSec: 12,
-  },
-  {
-    id: 'tpl-gospel',
-    name: 'Lectura / Evangelio',
-    mode: 'prayer',
-    label: 'PALABRA DE DIOS',
-    title: 'Evangelio según San Lucas',
-    sub: 'Capítulo 1, versículos 26-38',
-    durationSec: 0,
-  },
-  {
-    id: 'tpl-intention',
-    name: 'Intención / Oración',
-    mode: 'prayer',
-    label: 'EN ORACIÓN',
-    title: 'Por las familias y los enfermos',
-    sub: 'Envía tu intención en los comentarios',
-    durationSec: 15,
-  },
-  {
-    id: 'tpl-alert',
-    name: 'Aviso Urgente',
-    mode: 'alert',
-    label: 'AVISO IMPORTANTE',
-    title: 'Cambio en la programación',
-    sub: 'Volvemos en unos minutos',
-    durationSec: 0,
-  },
-  {
-    id: 'tpl-section',
-    name: 'Sección / Tema',
-    mode: 'next',
-    label: 'TEMA DEL DÍA',
-    title: 'Preguntas y Respuestas',
-    sub: 'Participa en vivo con nosotros',
-    durationSec: 12,
-  },
-];
 
 export interface CatholicRssPreset {
   id: string;
@@ -175,7 +116,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsEngineSettings = {
   autoDurationSec: 12,
   autoDelaySec: 10,
   autoRepeatMin: 10,
-  customTemplates: DEFAULT_LIVE_TEMPLATES,
+  feedLibrary: CATHOLIC_RSS_PRESETS.map((p) => ({ ...p })),
   accentColor: '#f59e0b',
   lowerThird: {
     visible: false,
@@ -208,6 +149,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsEngineSettings = {
     offsetX: 250,
     offsetY: 40,
     scale: 1,
+    refreshToken: 0,
   },
   ticker: {
     visible: true,
@@ -220,11 +162,50 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsEngineSettings = {
   },
 };
 
+function labelFromFeedUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return url.slice(0, 32);
+  }
+}
+
 export function loadGraphicsSettings(): GraphicsEngineSettings {
   try {
     const raw = localStorage.getItem(GRAPHICS_STORAGE_KEY);
     if (!raw) return DEFAULT_GRAPHICS_SETTINGS;
     const p = JSON.parse(raw) as Partial<GraphicsEngineSettings>;
+    const savedFeeds = Array.isArray(p.ticker?.feeds)
+      ? p.ticker.feeds.filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u))
+      : DEFAULT_GRAPHICS_SETTINGS.ticker.feeds;
+
+    // Respect explicit empty array so deleted presets stay deleted across reloads
+    const baseLibrary: GraphicsFeedItem[] = Array.isArray(p.feedLibrary)
+      ? p.feedLibrary
+          .filter((f): f is GraphicsFeedItem => Boolean(f && typeof f.url === 'string' && /^https?:\/\//i.test(f.url)))
+          .map((f) => ({
+            id: typeof f.id === 'string' && f.id.trim() ? f.id.trim() : `feed-${Date.now()}`,
+            name: typeof f.name === 'string' && f.name.trim() ? f.name.trim() : labelFromFeedUrl(f.url),
+            url: f.url.trim(),
+            ...(typeof f.description === 'string' && f.description.trim()
+              ? { description: f.description.trim() }
+              : {}),
+          }))
+      : CATHOLIC_RSS_PRESETS.map((preset) => ({ ...preset }));
+
+    const mergedLibrary = [...baseLibrary];
+    const seenUrls = new Set(mergedLibrary.map((f) => f.url));
+    savedFeeds.forEach((url, idx) => {
+      if (!seenUrls.has(url)) {
+        seenUrls.add(url);
+        mergedLibrary.push({
+          id: `custom-${idx}-${Date.now()}`,
+          name: labelFromFeedUrl(url),
+          url,
+        });
+      }
+    });
+
     return {
       autoSyncLowerThird: p.autoSyncLowerThird !== false,
       autoDurationSec: Math.max(4, Math.min(60, Number(p.autoDurationSec) || 12)),
@@ -236,10 +217,7 @@ export function loadGraphicsSettings(): GraphicsEngineSettings {
         typeof p.autoRepeatMin === 'number' && Number.isFinite(p.autoRepeatMin)
           ? Math.max(0, Math.min(120, Math.round(p.autoRepeatMin)))
           : DEFAULT_GRAPHICS_SETTINGS.autoRepeatMin,
-      customTemplates:
-        Array.isArray(p.customTemplates) && p.customTemplates.length > 0
-          ? p.customTemplates
-          : DEFAULT_LIVE_TEMPLATES,
+      feedLibrary: mergedLibrary,
       accentColor:
         typeof p.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.accentColor)
           ? p.accentColor
@@ -250,7 +228,7 @@ export function loadGraphicsSettings(): GraphicsEngineSettings {
       ticker: {
         ...DEFAULT_GRAPHICS_SETTINGS.ticker,
         ...(p.ticker || {}),
-        feeds: Array.isArray(p.ticker?.feeds) ? p.ticker.feeds : DEFAULT_GRAPHICS_SETTINGS.ticker.feeds,
+        feeds: savedFeeds.slice(0, 12),
         customMessages: Array.isArray(p.ticker?.customMessages) ? p.ticker.customMessages : [],
       },
     };
@@ -340,6 +318,49 @@ export interface CityGeoResult {
   latitude: number;
   longitude: number;
   label: string;
+}
+
+export interface LiveWeatherReading {
+  temp: number;
+  code: number;
+  fetchedAt: number;
+}
+
+export function weatherLabelEs(code: number): string {
+  if (code === 0) return 'Despejado';
+  if (code === 1 || code === 2) return 'Parc. nublado';
+  if (code === 3) return 'Nublado';
+  if (code === 45 || code === 48) return 'Neblina';
+  if (code >= 51 && code <= 67) return 'Lluvia';
+  if (code >= 71 && code <= 77) return 'Nieve';
+  if (code >= 80 && code <= 82) return 'Chubascos';
+  if (code >= 85 && code <= 86) return 'Nieve';
+  if (code >= 95) return 'Tormenta';
+  return 'Clima';
+}
+
+export async function fetchLiveWeather(
+  lat: number,
+  lon: number,
+  unit: 'C' | 'F'
+): Promise<LiveWeatherReading | null> {
+  const unitParam = unit === 'F' ? '&temperature_unit=fahrenheit' : '';
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code${unitParam}`;
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      current?: { temperature_2m?: number; weather_code?: number };
+    };
+    if (!data?.current || typeof data.current.temperature_2m !== 'number') return null;
+    return {
+      temp: data.current.temperature_2m,
+      code: Number(data.current.weather_code || 0),
+      fetchedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function searchCityCoords(query: string): Promise<CityGeoResult[]> {

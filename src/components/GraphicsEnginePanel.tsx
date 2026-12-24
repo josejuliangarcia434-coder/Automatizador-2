@@ -10,7 +10,6 @@ import {
   Newspaper,
   Plus,
   PlusCircle,
-  Radio,
   RefreshCw,
   Search,
   Sparkles,
@@ -21,18 +20,20 @@ import { addVmixBrowserInput } from '../utils/vmixApi';
 import {
   CATHOLIC_RSS_PRESETS,
   CityGeoResult,
-  DEFAULT_LIVE_TEMPLATES,
+  fetchLiveWeather,
   getGraphicsEngineUrl,
   GraphicsEngineSettings,
-  GraphicsLiveTemplate,
+  GraphicsFeedItem,
   GraphicsLowerThirdMode,
   GraphicsPosition,
   GraphicsVmixEndpointConfig,
+  LiveWeatherReading,
   loadGraphicsSettings,
   pushGraphicsEngineState,
   saveGraphicsSettings,
   searchCityCoords,
   toPublicGraphicsState,
+  weatherLabelEs,
 } from '../utils/graphicsEngine';
 import { cleanBroadcastSubtitle, cleanDisplayTitle } from '../utils/vmixTitleTemplates';
 
@@ -60,15 +61,6 @@ const POSITION_OPTIONS: Array<{ value: GraphicsPosition; label: string }> = [
   { value: 'top-right', label: 'Superior derecha' },
 ];
 
-const TEMPLATE_STYLE_OPTIONS: Array<{ value: GraphicsLowerThirdMode; label: string; badgeClass: string }> = [
-  { value: 'live', label: 'En Vivo (Rojo)', badgeClass: 'bg-red-500/20 text-red-200 border-red-500/50' },
-  { value: 'now', label: 'Programa (Ámbar)', badgeClass: 'bg-amber-500/20 text-amber-200 border-amber-500/50' },
-  { value: 'prayer', label: 'Litúrgico (Dorado)', badgeClass: 'bg-yellow-500/20 text-yellow-200 border-yellow-500/50' },
-  { value: 'alert', label: 'Urgente (Carmesí)', badgeClass: 'bg-rose-500/20 text-rose-200 border-rose-500/50' },
-  { value: 'music', label: 'Musical (Esmeralda)', badgeClass: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50' },
-  { value: 'next', label: 'Sección (Azul)', badgeClass: 'bg-sky-500/20 text-sky-200 border-sky-500/50' },
-];
-
 const WEATHER_PREVIEW_OPTIONS: Array<{ label: string; code: number | null }> = [
   { label: 'Real', code: null },
   { label: 'Sol', code: 0 },
@@ -91,18 +83,18 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
   const [copied, setCopied] = useState(false);
   const [creatingInput, setCreatingInput] = useState(false);
   const [pushing, setPushing] = useState(false);
+  const [customFeedName, setCustomFeedName] = useState('');
   const [customFeedUrl, setCustomFeedUrl] = useState('');
   const [customMsg, setCustomMsg] = useState('');
   const [cityQuery, setCityQuery] = useState('');
   const [cityResults, setCityResults] = useState<CityGeoResult[]>([]);
   const [searchingCity, setSearchingCity] = useState(false);
+  const [liveWeather, setLiveWeather] = useState<LiveWeatherReading | null>(null);
+  const [refreshingWeather, setRefreshingWeather] = useState(false);
   const [previewSampleMode, setPreviewSampleMode] = useState<GraphicsLowerThirdMode | null>('now');
   const [previewWeatherCode, setPreviewWeatherCode] = useState<number | null>(null);
-  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
-  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const manualHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isElectron =
     typeof window !== 'undefined' &&
@@ -244,7 +236,6 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
     return () => {
       window.removeEventListener('message', onMessage);
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-      if (manualHideTimerRef.current) clearTimeout(manualHideTimerRef.current);
     };
   }, [effectiveConfig]);
 
@@ -289,11 +280,6 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
   };
 
   const handleTestLowerThird = async (mode: GraphicsLowerThirdMode | 'hide') => {
-    if (manualHideTimerRef.current) {
-      clearTimeout(manualHideTimerRef.current);
-      manualHideTimerRef.current = null;
-    }
-    setActiveTemplateId(null);
     if (mode === 'hide') {
       setPreviewSampleMode(null);
       const next: GraphicsEngineSettings = {
@@ -340,11 +326,15 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
     );
   };
 
-  const togglePresetFeed = (url: string) => {
+  const handleToggleFeed = (url: string) => {
     const exists = settings.ticker.feeds.includes(url);
+    if (!exists && settings.ticker.feeds.length >= 12) {
+      onNotice('Máximo 12 fuentes RSS activas al mismo tiempo. Desactiva una primero.');
+      return;
+    }
     const feeds = exists
       ? settings.ticker.feeds.filter((u) => u !== url)
-      : [...settings.ticker.feeds, url].slice(0, 6);
+      : [...settings.ticker.feeds, url];
     commitSettings({ ...settings, ticker: { ...settings.ticker, feeds } });
   };
 
@@ -354,22 +344,58 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
       onNotice('Escribe una URL RSS válida que comience con http:// o https://');
       return;
     }
-    if (settings.ticker.feeds.includes(clean)) {
+    const existingItem = settings.feedLibrary.find((f) => f.url === clean);
+    if (existingItem) {
+      const nextFeeds = settings.ticker.feeds.includes(clean)
+        ? settings.ticker.feeds
+        : [...settings.ticker.feeds, clean].slice(0, 12);
+      commitSettings({ ...settings, ticker: { ...settings.ticker, feeds: nextFeeds } });
+      setCustomFeedName('');
       setCustomFeedUrl('');
+      onNotice(`La fuente "${existingItem.name}" ya estaba en la lista y quedó activada.`);
       return;
     }
+    let fallbackName = clean;
+    try {
+      fallbackName = new URL(clean).hostname.replace(/^www\./i, '');
+    } catch {
+      fallbackName = clean.slice(0, 32);
+    }
+    const newItem: GraphicsFeedItem = {
+      id: `rss-${Date.now()}`,
+      name: customFeedName.trim() || fallbackName,
+      url: clean,
+    };
+    const nextLibrary = [...settings.feedLibrary, newItem];
+    const nextFeeds = [...settings.ticker.feeds, clean].slice(0, 12);
     commitSettings({
       ...settings,
-      ticker: { ...settings.ticker, feeds: [...settings.ticker.feeds, clean].slice(0, 6) },
+      feedLibrary: nextLibrary,
+      ticker: { ...settings.ticker, feeds: nextFeeds },
     });
+    setCustomFeedName('');
     setCustomFeedUrl('');
+    onNotice(`Fuente "${newItem.name}" agregada y activada en el cintillo.`);
   };
 
-  const handleRemoveFeed = (url: string) => {
+  const handleDeleteFeed = (url: string) => {
     commitSettings({
       ...settings,
+      feedLibrary: settings.feedLibrary.filter((f) => f.url !== url),
       ticker: { ...settings.ticker, feeds: settings.ticker.feeds.filter((u) => u !== url) },
     });
+    onNotice('Fuente RSS eliminada.');
+  };
+
+  const handleRestorePresetFeeds = () => {
+    const existing = new Set(settings.feedLibrary.map((f) => f.url));
+    const missing = CATHOLIC_RSS_PRESETS.filter((p) => !existing.has(p.url)).map((p) => ({ ...p }));
+    if (missing.length === 0) return;
+    commitSettings({
+      ...settings,
+      feedLibrary: [...settings.feedLibrary, ...missing],
+    });
+    onNotice('Fuentes sugeridas restauradas (inactivas hasta que las actives).');
   };
 
   const handleAddCustomMsg = () => {
@@ -409,7 +435,80 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
     }
   };
 
+  const handleToggleWeatherVisible = (show: boolean) => {
+    if (!show) setPreviewWeatherCode(null);
+    commitSettings({
+      ...settings,
+      weather: {
+        ...settings.weather,
+        visible: show,
+        ...(show ? { refreshToken: Date.now() } : {}),
+      },
+    });
+    onNotice(show ? 'Clima activado en el Motor Gráfico.' : 'Clima ocultado en el Motor Gráfico.');
+  };
+
+  const handleRefreshWeather = async (silent = false) => {
+    if (typeof settings.weather.lat !== 'number' || typeof settings.weather.lon !== 'number') {
+      if (!silent) onNotice('Primero busca y selecciona una ciudad para actualizar el clima.');
+      return;
+    }
+    setRefreshingWeather(true);
+    try {
+      const reading = await fetchLiveWeather(
+        settings.weather.lat,
+        settings.weather.lon,
+        settings.weather.unit
+      );
+      if (reading) {
+        setLiveWeather(reading);
+        setPreviewWeatherCode(null);
+        const next: GraphicsEngineSettings = {
+          ...settings,
+          weather: { ...settings.weather, refreshToken: Date.now() },
+        };
+        setSettings(next);
+        saveGraphicsSettings(next);
+        void pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(next));
+        if (!silent) {
+          onNotice(
+            `Clima actualizado: ${Math.round(reading.temp)}°${settings.weather.unit} (${weatherLabelEs(reading.code)}).`
+          );
+        }
+      } else if (!silent) {
+        onNotice('No se pudo obtener el clima en línea en este momento.');
+      }
+    } finally {
+      setRefreshingWeather(false);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof settings.weather.lat !== 'number' || typeof settings.weather.lon !== 'number') {
+      setLiveWeather(null);
+      return;
+    }
+    let cancelled = false;
+    const loadNow = async () => {
+      const r = await fetchLiveWeather(
+        settings.weather.lat as number,
+        settings.weather.lon as number,
+        settings.weather.unit
+      );
+      if (!cancelled && r) setLiveWeather(r);
+    };
+    void loadNow();
+    const timer = setInterval(() => {
+      void loadNow();
+    }, 10 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [settings.weather.lat, settings.weather.lon, settings.weather.unit]);
+
   const handlePickCity = (city: CityGeoResult) => {
+    setPreviewWeatherCode(null);
     commitSettings({
       ...settings,
       weather: {
@@ -418,112 +517,12 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
         city: city.name,
         lat: city.latitude,
         lon: city.longitude,
+        refreshToken: Date.now(),
       },
     });
     setCityResults([]);
     setCityQuery('');
     onNotice(`Clima configurado para ${city.label}.`);
-  };
-
-  const handleShowLiveTemplate = async (tpl: GraphicsLiveTemplate) => {
-    if (!tpl.title.trim()) {
-      onNotice('Escribe un título en la plantilla antes de mostrarla.');
-      return;
-    }
-    if (manualHideTimerRef.current) {
-      clearTimeout(manualHideTimerRef.current);
-      manualHideTimerRef.current = null;
-    }
-    setActiveTemplateId(tpl.id);
-    setPreviewSampleMode(null);
-    const next: GraphicsEngineSettings = {
-      ...settings,
-      lowerThird: {
-        ...settings.lowerThird,
-        visible: true,
-        mode: tpl.mode,
-        label: tpl.label || 'EN VIVO',
-        title: tpl.title,
-        sub: tpl.sub,
-      },
-    };
-    setSettings(next);
-    saveGraphicsSettings(next);
-    const ok = await pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(next));
-    onNotice(
-      ok
-        ? `Plantilla "${tpl.name}" al aire${tpl.durationSec > 0 ? ` (${tpl.durationSec}s)` : ' (fija hasta ocultar)'}.`
-        : `Vista previa actualizada: "${tpl.name}". Abre el ejecutable o actualiza el puente para enviarla a vMix.`
-    );
-    if (tpl.durationSec > 0) {
-      manualHideTimerRef.current = setTimeout(() => {
-        manualHideTimerRef.current = null;
-        setActiveTemplateId(null);
-        setSettings((curr) => {
-          const hidden = { ...curr, lowerThird: { ...curr.lowerThird, visible: false } };
-          saveGraphicsSettings(hidden);
-          void pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(hidden));
-          return hidden;
-        });
-      }, Math.max(3, tpl.durationSec) * 1000);
-    }
-  };
-
-  const handleHideLiveTemplate = async () => {
-    if (manualHideTimerRef.current) {
-      clearTimeout(manualHideTimerRef.current);
-      manualHideTimerRef.current = null;
-    }
-    setActiveTemplateId(null);
-    setPreviewSampleMode(null);
-    const next: GraphicsEngineSettings = {
-      ...settings,
-      lowerThird: { ...settings.lowerThird, visible: false },
-    };
-    setSettings(next);
-    saveGraphicsSettings(next);
-    const ok = await pushGraphicsEngineState(effectiveConfig, toPublicGraphicsState(next));
-    onNotice(ok ? 'Título ocultado en vMix.' : 'Título ocultado en vista previa.');
-  };
-
-  const handleUpdateTemplate = (id: string, patch: Partial<GraphicsLiveTemplate>) => {
-    const nextList = settings.customTemplates.map((t) => (t.id === id ? { ...t, ...patch } : t));
-    commitSettings({ ...settings, customTemplates: nextList });
-  };
-
-  const handleAddTemplate = () => {
-    const created: GraphicsLiveTemplate = {
-      id: `tpl-${Date.now()}`,
-      name: 'Nueva Plantilla',
-      mode: 'live',
-      label: 'EN VIVO',
-      title: 'Título editable',
-      sub: 'Subtítulo opcional',
-      durationSec: 0,
-    };
-    commitSettings({ ...settings, customTemplates: [...settings.customTemplates, created] });
-    setEditingTemplateId(created.id);
-    onNotice('Nueva plantilla creada. Edítala y pulsa "Mostrar al aire".');
-  };
-
-  const handleDuplicateTemplate = (tpl: GraphicsLiveTemplate) => {
-    const copy: GraphicsLiveTemplate = {
-      ...tpl,
-      id: `tpl-${Date.now()}`,
-      name: `${tpl.name} (copia)`,
-    };
-    commitSettings({ ...settings, customTemplates: [...settings.customTemplates, copy] });
-    setEditingTemplateId(copy.id);
-  };
-
-  const handleDeleteTemplate = (id: string) => {
-    const remaining = settings.customTemplates.filter((t) => t.id !== id);
-    commitSettings({
-      ...settings,
-      customTemplates: remaining.length > 0 ? remaining : DEFAULT_LIVE_TEMPLATES,
-    });
-    if (editingTemplateId === id) setEditingTemplateId(null);
-    if (activeTemplateId === id) setActiveTemplateId(null);
   };
 
   return (
@@ -650,9 +649,9 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
 
           <p className="text-xs text-slate-400">
             Envía automáticamente <strong className="text-slate-200">Estás viendo</strong>,{' '}
-            <strong className="text-slate-200">Espacio Musical</strong> y{' '}
-            <strong className="text-slate-200">A continuación</strong> sin nombres de carpeta. Nunca
-            aparece en comerciales ni transmisiones en vivo.
+            <strong className="text-slate-200">Espacio Musical</strong> (detecta música, alabanzas y
+            cantos) y <strong className="text-slate-200">A continuación</strong> solo cuando sigue
+            otro tipo de programa o video. Nunca aparece en comerciales ni transmisiones en vivo.
           </p>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -1016,25 +1015,44 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
           </div>
 
           <div className="border-t border-slate-800 pt-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CloudSun className="w-4 h-4 text-sky-400" />
                 <h3 className="text-sm font-bold text-white">Clima Local en Vivo</h3>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.weather.visible}
-                  onChange={(e) =>
-                    commitSettings({
-                      ...settings,
-                      weather: { ...settings.weather, visible: e.target.checked },
-                    })
-                  }
-                  className="accent-sky-500 w-4 h-4"
-                />
-                Mostrar
-              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshWeather(false)}
+                  disabled={refreshingWeather || typeof settings.weather.lat !== 'number'}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-sky-200 inline-flex items-center gap-1 disabled:opacity-50"
+                  title="Actualizar clima ahora desde Open-Meteo"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingWeather ? 'animate-spin' : ''}`} />
+                  Actualizar clima
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleWeatherVisible(!settings.weather.visible)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                    settings.weather.visible
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-100 hover:bg-sky-500/30'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {settings.weather.visible ? (
+                    <>
+                      <EyeOff className="w-3 h-3" />
+                      Ocultar
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3 h-3" />
+                      Mostrar
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-2">
@@ -1086,10 +1104,19 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
             )}
 
             {settings.weather.city && (
-              <p className="text-[11px] text-emerald-300">
-                Ciudad activa: <strong>{settings.weather.city}</strong> (Open-Meteo gratuito, sin
-                API key)
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-[11px]">
+                <span className="text-emerald-300">
+                  Ciudad activa: <strong>{settings.weather.city}</strong>
+                  {liveWeather
+                    ? ` · ${Math.round(liveWeather.temp)}°${settings.weather.unit} (${weatherLabelEs(liveWeather.code)})`
+                    : ' · consultando en línea...'}
+                </span>
+                <span className="text-slate-400">
+                  {liveWeather
+                    ? `Actualizado ${new Date(liveWeather.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · auto cada 10 min`
+                    : 'Auto-actualización cada 10 min'}
+                </span>
+              </div>
             )}
 
             <div className="grid grid-cols-5 gap-2 items-end pt-1">
@@ -1183,15 +1210,7 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
                     <button
                       key={opt.label}
                       type="button"
-                      onClick={() => {
-                        setPreviewWeatherCode(opt.code);
-                        if (opt.code !== null && !settings.weather.visible) {
-                          commitSettings({
-                            ...settings,
-                            weather: { ...settings.weather, visible: true },
-                          });
-                        }
-                      }}
+                      onClick={() => setPreviewWeatherCode(opt.code)}
                       className={`px-2 py-1 rounded text-[11px] border transition-colors ${
                         active
                           ? 'bg-sky-500/25 border-sky-400 text-sky-100'
@@ -1208,194 +1227,7 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
         </div>
       </div>
 
-      {/* 3. Editable Live Templates (work anytime, even without programming on air) */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Radio className="w-4 h-4 text-rose-400" />
-              <h3 className="text-sm font-bold text-white">
-                Plantillas Editables para En Vivo (Uso Manual)
-              </h3>
-            </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Funcionan en cualquier momento — incluso si la programación está detenida o durante
-              transmisiones en vivo. Edita los textos y pulsa <strong className="text-slate-200">Mostrar al aire</strong>.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleHideLiveTemplate}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5"
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              Ocultar título
-            </button>
-            <button
-              type="button"
-              onClick={handleAddTemplate}
-              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Nueva plantilla
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {settings.customTemplates.map((tpl) => {
-            const isEditing = editingTemplateId === tpl.id;
-            const isOnAir = activeTemplateId === tpl.id && settings.lowerThird.visible;
-            const styleMeta =
-              TEMPLATE_STYLE_OPTIONS.find((s) => s.value === tpl.mode) || TEMPLATE_STYLE_OPTIONS[0];
-            return (
-              <div
-                key={tpl.id}
-                className={`bg-[#0B0F17] border rounded-lg p-3.5 space-y-2.5 transition-colors ${
-                  isOnAir ? 'border-emerald-500/70' : 'border-slate-800'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-white truncate">{tpl.name}</span>
-                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${styleMeta.badgeClass}`}>
-                        {styleMeta.label}
-                      </span>
-                      {isOnAir && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-[10px] font-bold text-emerald-300">
-                          AL AIRE
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-amber-300/90 uppercase tracking-wide font-semibold mt-1 truncate">
-                      {tpl.label || 'EN VIVO'}
-                    </p>
-                    <p className="text-xs font-semibold text-slate-100 truncate">{tpl.title}</p>
-                    {tpl.sub && <p className="text-[11px] text-slate-400 truncate">{tpl.sub}</p>}
-                  </div>
-                </div>
-
-                {isEditing && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-800">
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Nombre interno</label>
-                      <input
-                        type="text"
-                        value={tpl.name}
-                        onChange={(e) => handleUpdateTemplate(tpl.id, { name: e.target.value })}
-                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Estilo / Color</label>
-                      <select
-                        value={tpl.mode}
-                        onChange={(e) =>
-                          handleUpdateTemplate(tpl.id, {
-                            mode: e.target.value as GraphicsLowerThirdMode,
-                          })
-                        }
-                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                      >
-                        {TEMPLATE_STYLE_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Etiqueta superior</label>
-                      <input
-                        type="text"
-                        maxLength={60}
-                        value={tpl.label}
-                        onChange={(e) => handleUpdateTemplate(tpl.id, { label: e.target.value })}
-                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">
-                        Auto-ocultar (seg, 0 = fijo)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={300}
-                        value={tpl.durationSec}
-                        onChange={(e) =>
-                          handleUpdateTemplate(tpl.id, {
-                            durationSec: Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))),
-                          })
-                        }
-                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Título principal</label>
-                      <input
-                        type="text"
-                        maxLength={140}
-                        value={tpl.title}
-                        onChange={(e) => handleUpdateTemplate(tpl.id, { title: e.target.value })}
-                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Subtítulo</label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={tpl.sub}
-                        onChange={(e) => handleUpdateTemplate(tpl.id, { sub: e.target.value })}
-                        className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleShowLiveTemplate(tpl)}
-                    className="px-2.5 py-1.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/50 text-[11px] font-semibold text-emerald-200 inline-flex items-center gap-1"
-                  >
-                    <Eye className="w-3 h-3" />
-                    Mostrar al aire
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingTemplateId(isEditing ? null : tpl.id)}
-                    className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200"
-                  >
-                    {isEditing ? 'Listo' : 'Editar'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDuplicateTemplate(tpl)}
-                    className="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
-                    title="Duplicar plantilla"
-                  >
-                    <Copy className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteTemplate(tpl.id)}
-                    className="px-2 py-1.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-[11px] text-rose-400"
-                    title="Eliminar plantilla"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 4. Catholic RSS News Ticker */}
+      {/* 3. Catholic RSS News Ticker */}
       <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1496,44 +1328,90 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
           </div>
         </div>
 
-        {/* Catholic RSS Presets */}
+        {/* Unified RSS Feed List (default + custom, all selectable & deletable) */}
         <div className="space-y-2">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Fuentes católicas rápidas (clic para activar/desactivar)
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {CATHOLIC_RSS_PRESETS.map((preset) => {
-              const active = settings.ticker.feeds.includes(preset.url);
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => togglePresetFeed(preset.url)}
-                  className={`text-left p-2.5 rounded-lg border transition-colors ${
-                    active
-                      ? 'bg-amber-500/15 border-amber-500/60 text-amber-100'
-                      : 'bg-[#0B0F17] border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold">{preset.name}</span>
-                    <span className="text-[10px] font-semibold">
-                      {active ? 'ACTIVO' : 'INACTIVO'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">{preset.description}</p>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Fuentes RSS ({settings.ticker.feeds.length} activas de {settings.feedLibrary.length}) — clic para activar/desactivar
+            </p>
+            {CATHOLIC_RSS_PRESETS.some(
+              (preset) => !settings.feedLibrary.some((f) => f.url === preset.url)
+            ) && (
+              <button
+                type="button"
+                onClick={handleRestorePresetFeeds}
+                className="text-[11px] text-amber-300 hover:text-amber-200 underline"
+              >
+                Restaurar sugeridas
+              </button>
+            )}
           </div>
+          {settings.feedLibrary.length === 0 ? (
+            <div className="bg-[#0B0F17] border border-dashed border-slate-800 rounded-lg p-3 text-xs text-slate-500">
+              No hay fuentes RSS en la lista. Agrega una abajo o restaura las sugeridas.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {settings.feedLibrary.map((item) => {
+                const active = settings.ticker.feeds.includes(item.url);
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex items-start justify-between gap-2 p-2.5 rounded-lg border transition-colors ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-500/60 text-amber-100'
+                        : 'bg-[#0B0F17] border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFeed(item.url)}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold truncate">{item.name}</span>
+                        <span
+                          className={`text-[10px] font-semibold shrink-0 ${
+                            active ? 'text-amber-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {active ? 'ACTIVO' : 'INACTIVO'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                        {item.description || item.url}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFeed(item.url)}
+                      className="p-1 text-slate-500 hover:text-rose-400 shrink-0"
+                      title={`Eliminar ${item.name}`}
+                      aria-label={`Eliminar ${item.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Custom RSS Feed */}
+        {/* Add Custom RSS Feed */}
         <div className="space-y-2">
           <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Agregar otra fuente RSS
+            Agregar nueva fuente RSS (se agrega y activa automáticamente)
           </label>
-          <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              maxLength={40}
+              value={customFeedName}
+              onChange={(e) => setCustomFeedName(e.target.value)}
+              placeholder="Nombre (opcional, ej. Diócesis)"
+              className="sm:w-52 bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500"
+            />
             <input
               type="url"
               value={customFeedUrl}
@@ -1545,34 +1423,12 @@ export const GraphicsEnginePanel: React.FC<GraphicsEnginePanelProps> = ({
             <button
               type="button"
               onClick={handleAddCustomFeed}
-              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white inline-flex items-center gap-1"
+              className="px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-xs font-semibold text-amber-200 inline-flex items-center justify-center gap-1 shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              Agregar
+              Agregar y activar
             </button>
           </div>
-          {settings.ticker.feeds.filter((u) => !CATHOLIC_RSS_PRESETS.some((p) => p.url === u))
-            .length > 0 && (
-            <div className="space-y-1">
-              {settings.ticker.feeds
-                .filter((u) => !CATHOLIC_RSS_PRESETS.some((p) => p.url === u))
-                .map((url) => (
-                  <div
-                    key={url}
-                    className="flex items-center justify-between gap-2 bg-[#0B0F17] border border-slate-800 rounded px-2.5 py-1.5 text-[11px] text-slate-300"
-                  >
-                    <span className="truncate">{url}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveFeed(url)}
-                      className="text-rose-400 hover:text-rose-300 shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-            </div>
-          )}
         </div>
 
         {/* Custom Fixed Announcements */}

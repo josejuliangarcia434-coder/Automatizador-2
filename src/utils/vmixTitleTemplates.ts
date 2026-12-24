@@ -13,9 +13,19 @@ export type VmixTitleTemplateKind = 'nowPlaying' | 'upNext';
 
 const MEDIA_EXT_RE = /\.(mp4|mov|mkv|avi|ts|m4v|webm|wmv|flv|mpg|mpeg|mp3|wav|aac|ogg|flac)$/i;
 const MUSIC_HINT_RE =
-  /\b(musica|música|musical|music|cancion|canción|canto|cantos|alabanza|alabanzas|adoracion|adoración|coro|himno|himnos|instrumental|pista|audio)\b/i;
+  /(?:^|\s)(musica|musical|music|cancion|canciones|canto|cantos|alabanza|alabanzas|adoracion|coro|coros|himno|himnos|instrumental|pista|audio)(?:\s|$)/i;
 const NON_MUSIC_BUMPER_RE =
-  /\b(cortinilla|ident|identificador|promo|promocional|comercial|spot|publicidad|anuncio|cierre|intro|outro)\b/i;
+  /(?:^|\s)(cortinilla|ident|identificador|promo|promocional|comercial|spot|publicidad|anuncio|cierre|intro|outro)(?:\s|$)/i;
+
+function normalizeForKeywordMatch(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[_\-/.\\:,;()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export function cleanDisplayTitle(raw: string): string {
   return String(raw || '')
@@ -75,14 +85,19 @@ export function isMusicBlock(
 ): boolean {
   if (!block || block.sourceType === 'live' || block.category === 'ad') return false;
   const linked = block.mediaId ? mediaItems.find((m) => m.id === block.mediaId) : undefined;
-  const catLabel = (linked?.categoryLabel || '').toLowerCase();
+  const catLabel = normalizeForKeywordMatch(linked?.categoryLabel || '');
   if (catLabel && MUSIC_HINT_RE.test(catLabel)) return true;
 
-  const textBlob = `${block.title || ''} ${block.subtitle || ''} ${block.filePath || ''}`;
+  const textBlob = normalizeForKeywordMatch(
+    `${block.title || ''} ${block.subtitle || ''} ${block.filePath || ''} ${linked?.title || ''} ${linked?.filePath || ''}`
+  );
   if (MUSIC_HINT_RE.test(textBlob)) return true;
 
   // Treat filler blocks as music unless explicitly named as a short station ID / promo
-  if (block.sourceType === 'filler' && !NON_MUSIC_BUMPER_RE.test(`${block.title || ''} ${catLabel}`)) {
+  if (
+    block.sourceType === 'filler' &&
+    !NON_MUSIC_BUMPER_RE.test(normalizeForKeywordMatch(`${block.title || ''} ${catLabel}`))
+  ) {
     return true;
   }
 

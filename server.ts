@@ -253,6 +253,7 @@ async function startServer() {
         offsetX: clampNum(wt.offsetX, 0, 1500, 250),
         offsetY: clampNum(wt.offsetY, 0, 920, 40),
         scale: clampScale(wt.scale),
+        refreshToken: Number.isFinite(Number(wt.refreshToken)) ? Math.max(0, Math.round(Number(wt.refreshToken))) : 0,
       },
       ticker: {
         visible: Boolean(tk.visible),
@@ -261,7 +262,7 @@ async function startServer() {
         feeds: (Array.isArray(tk.feeds) ? tk.feeds : [])
           .map((u: unknown) => String(u || '').trim())
           .filter((u: string) => /^https?:\/\//i.test(u))
-          .slice(0, 6),
+          .slice(0, 12),
         customMessages: (Array.isArray(tk.customMessages) ? tk.customMessages : [])
           .map((m: unknown) => String(m || '').trim().slice(0, 220))
           .filter(Boolean)

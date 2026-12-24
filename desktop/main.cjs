@@ -155,7 +155,7 @@ function sanitizeGraphicsState(input) {
   const feeds = (Array.isArray(tk.feeds) ? tk.feeds : [])
     .map((u) => String(u || '').trim())
     .filter((u) => /^https?:\/\//i.test(u))
-    .slice(0, 6);
+    .slice(0, 12);
   const customMessages = (Array.isArray(tk.customMessages) ? tk.customMessages : [])
     .map((m) => String(m || '').trim().slice(0, 220))
     .filter(Boolean)
@@ -194,6 +194,7 @@ function sanitizeGraphicsState(input) {
       offsetX: clampGraphicsNum(wt.offsetX, 0, 1500, 250),
       offsetY: clampGraphicsNum(wt.offsetY, 0, 920, 40),
       scale: clampGraphicsScale(wt.scale),
+      refreshToken: Number.isFinite(Number(wt.refreshToken)) ? Math.max(0, Math.round(Number(wt.refreshToken))) : 0,
     },
     ticker: {
       visible: Boolean(tk.visible),
