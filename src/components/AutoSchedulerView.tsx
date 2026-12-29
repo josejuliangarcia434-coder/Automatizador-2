@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   CalendarRange,
   Check,
   CheckCircle2,
@@ -8,9 +9,7 @@ import {
   ChevronUp,
   Copy,
   Download,
-  FolderOpen,
   GripVertical,
-  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -86,16 +85,6 @@ interface AutoSchedulerViewProps {
   onImportFolderMedia: (items: MediaItem[]) => Promise<MediaItem[]>;
   onSavePlaylist: (pl: Playlist, isNew: boolean) => Promise<void>;
   onSaveAdPod: (pod: AdPod, isNew: boolean) => Promise<void>;
-  onApplyCatholicPreset?: (
-    daysCount: number,
-    options?: { createMissingPlaceholders?: boolean; referenceOnly?: boolean }
-  ) => Promise<{
-    matchedCount: number;
-    createdCount: number;
-    unmatchedLabels: string[];
-    generatedDays: number;
-    templateId: string;
-  } | void>;
 }
 
 const ROLE_META: Record<
@@ -151,7 +140,6 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   onImportFolderMedia,
   onSavePlaylist,
   onSaveAdPod,
-  onApplyCatholicPreset,
 }) => {
   const [startDateKey, setStartDateKey] = useState<string>(getDateKey(new Date()));
   const [daysCount, setDaysCount] = useState<number>(30);
@@ -176,8 +164,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const [editingTplName, setEditingTplName] = useState<boolean>(false);
   const [tplNameDraft, setTplNameDraft] = useState<string>('');
 
-  // Smart Folder & Playlist Channel Builder state
-  const [smartOpen, setSmartOpen] = useState<boolean>(false);
+  // Smart Folder & Playlist Channel Builder state (kept only for file export/import helpers)
   const [smartSaveMode, setSmartSaveMode] = useState<'update' | 'create'>('create');
   const [smartTemplateName, setSmartTemplateName] = useState<string>('Parrilla TV por Carpetas');
   const [broadcastStart, setBroadcastStart] = useState<string>('05:45');
@@ -240,21 +227,13 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const templateFileInputRef = useRef<HTMLInputElement | null>(null);
   const inDesktop = isElectronDesktop();
 
-  // Manual slot editor state (supports creating AND editing existing slots)
-  const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
-  const [slotStart, setSlotStart] = useState('16:00');
-  const [slotEnd, setSlotEnd] = useState('');
-  const [slotType, setSlotType] = useState<TemplateSlotType>('fixed_media');
-  const [slotMediaCatFilter, setSlotMediaCatFilter] = useState<string>('all');
-  const [slotRefId, setSlotRefId] = useState(mediaItems[0]?.id || '');
-  const [slotFixed, setSlotFixed] = useState(true);
-  const [slotWithAds, setSlotWithAds] = useState(false);
-  const [slotAdPod, setSlotAdPod] = useState(adPods[0]?.id || '');
-  const [slotAdInterval, setSlotAdInterval] = useState(20);
-  const [slotSpotsPerBreak, setSlotSpotsPerBreak] = useState(2);
-  const [slotDaysOfWeek, setSlotDaysOfWeek] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+  // Manual slot inline feedback & focus lock (prevents row jumping while typing times)
+  const [focusedSlotTimeId, setFocusedSlotTimeId] = useState<string | null>(null);
+  const [slotOrderIds, setSlotOrderIds] = useState<string[]>([]);
   const [slotError, setSlotError] = useState<string | null>(null);
-  const [presetPromptOpen, setPresetPromptOpen] = useState(false);
+  const slotAdPod = adPods[0]?.id || '';
+  const slotAdInterval = 15;
+  const slotSpotsPerBreak = 0;
 
   // Drag-and-drop catalog & row reorder state for Unified Templates (Daily / Weekly / Monthly)
   const [tplCatalogOpen, setTplCatalogOpen] = useState(true);
@@ -308,18 +287,44 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   useEffect(() => {
     setEditingTplName(false);
     setTplNameDraft(selectedTpl?.name || '');
-    setEditingSlotId(null);
+    setFocusedSlotTimeId(null);
+    setSlotOrderIds(
+      selectedTpl
+        ? [...selectedTpl.slots]
+            .sort((a, b) => a.startTime.localeCompare(b.startTime))
+            .map((s) => s.id)
+        : []
+    );
     setEditingWinId(null);
     setSlotError(null);
     setWinError(null);
   }, [selectedTpl?.id]);
 
+  // Keep slot order synced when slots are added/removed, without jumping while editing a time input
+  useEffect(() => {
+    if (!selectedTpl) {
+      setSlotOrderIds([]);
+      return;
+    }
+    if (focusedSlotTimeId) return;
+    setSlotOrderIds((prev) => {
+      const ids = new Set(selectedTpl.slots.map((s) => s.id));
+      const kept = prev.filter((id) => ids.has(id));
+      const keptSet = new Set(kept);
+      const added = selectedTpl.slots
+        .filter((s) => !keptSet.has(s.id))
+        .sort((a, b) => a.startTime.localeCompare(b.startTime))
+        .map((s) => s.id);
+      if (kept.length === prev.length && added.length === 0) return prev;
+      return [...kept, ...added];
+    });
+  }, [selectedTpl?.slots, focusedSlotTimeId]);
+
   // Keep default adPod selectors valid when pods are created/deleted
   useEffect(() => {
-    if (!slotAdPod && adPods.length > 0) setSlotAdPod(adPods[0].id);
     if (!winAdPodId && adPods.length > 0) setWinAdPodId(adPods[0].id);
     if (!smartAdPodId && adPods.length > 0) setSmartAdPodId(adPods[0].id);
-  }, [adPods, slotAdPod, winAdPodId, smartAdPodId]);
+  }, [adPods, winAdPodId, smartAdPodId]);
 
   const catalogCategoryCounts = useMemo(() => {
     const map = new Map<string, MediaItem[]>();
@@ -331,29 +336,6 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     });
     return map;
   }, [mediaItems]);
-
-  const filteredSlotMedia = useMemo(() => {
-    if (slotMediaCatFilter === 'all') return mediaItems;
-    return mediaItems.filter((m) => getItemCategoryLabel(m) === slotMediaCatFilter);
-  }, [mediaItems, slotMediaCatFilter]);
-
-  // Keep slotRefId valid if the underlying list loads asynchronously or items are removed
-  useEffect(() => {
-    if (editingSlotId) return; // Don't clobber while editing an existing slot
-    if (slotType === 'fixed_media') {
-      if (!filteredSlotMedia.some((m) => m.id === slotRefId)) {
-        setSlotRefId(filteredSlotMedia[0]?.id || '');
-      }
-    } else if (slotType === 'series') {
-      if (!seriesList.some((s) => s.id === slotRefId)) {
-        setSlotRefId(seriesList[0]?.id || '');
-      }
-    } else {
-      if (!playlists.some((p) => p.id === slotRefId)) {
-        setSlotRefId(playlists[0]?.id || '');
-      }
-    }
-  }, [slotType, filteredSlotMedia, seriesList, playlists, slotRefId, editingSlotId]);
 
   // Live weekly coverage overview
   const weekCoverage = useMemo(() => {
@@ -420,7 +402,6 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
           };
       await onSaveAdPod(pod, !existingPod);
       setSmartAdPodId(pod.id);
-      setSlotAdPod(pod.id);
       setWinAdPodId(pod.id);
       setSmartFeedback({
         type: 'ok',
@@ -880,125 +861,32 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     await onDeleteTemplate(tplId);
   };
 
-  const handleSlotTypeChange = (t: TemplateSlotType) => {
-    setSlotType(t);
+  const handleUpdateSlotInline = async (
+    slotId: string,
+    patch: Partial<Pick<TemplateSlot, 'startTime' | 'endTime' | 'isFixedTime'>>
+  ) => {
+    if (!selectedTpl) return;
     setSlotError(null);
-    if (t === 'fixed_media') setSlotRefId(filteredSlotMedia[0]?.id || '');
-    if (t === 'series') setSlotRefId(seriesList[0]?.id || '');
-    if (t === 'playlist' || t === 'playlist_rotate') setSlotRefId(playlists[0]?.id || '');
+    const updatedSlots = selectedTpl.slots.map((s) => {
+      if (s.id !== slotId) return s;
+      const nextStart = patch.startTime !== undefined ? patch.startTime : s.startTime;
+      const rawEnd = patch.endTime !== undefined ? patch.endTime : s.endTime;
+      const nextEnd = rawEnd && rawEnd.trim() ? rawEnd.trim() : undefined;
+      return {
+        ...s,
+        startTime: nextStart || s.startTime,
+        endTime: nextEnd,
+        isFixedTime: patch.isFixedTime !== undefined ? patch.isFixedTime : s.isFixedTime,
+      };
+    });
+    await onSaveTemplate({ ...selectedTpl, slots: updatedSlots }, false);
   };
 
-  const handleSlotMediaCatFilterChange = (cat: string) => {
-    setSlotMediaCatFilter(cat);
-    const list =
-      cat === 'all' ? mediaItems : mediaItems.filter((m) => getItemCategoryLabel(m) === cat);
-    setSlotRefId(list[0]?.id || '');
-  };
-
-  const resetSlotForm = () => {
-    setEditingSlotId(null);
-    setSlotError(null);
-    setSlotEnd('');
-    setSlotFixed(true);
-    setSlotWithAds(false);
-    setSlotDaysOfWeek([0, 1, 2, 3, 4, 5, 6]);
-  };
-
-  const handleStartEditSlot = (slot: TemplateSlot) => {
-    setEditingSlotId(slot.id);
-    setSlotStart(slot.startTime);
-    setSlotEnd(slot.endTime || '');
-    setSlotType(slot.type);
-    setSlotMediaCatFilter('all');
-    setSlotRefId(slot.refId);
-    setSlotFixed(slot.isFixedTime);
-    setSlotWithAds(slot.adBreakIntervalMin > 0 || Boolean(slot.adPodId));
-    setSlotAdPod(slot.adPodId || adPods[0]?.id || '');
-    setSlotAdInterval(slot.adBreakIntervalMin > 0 ? slot.adBreakIntervalMin : 15);
-    setSlotSpotsPerBreak(slot.spotsPerBreak ?? 0);
-    setSlotDaysOfWeek(
-      slot.daysOfWeek && slot.daysOfWeek.length > 0
-        ? [...slot.daysOfWeek].sort((a, b) => a - b)
-        : [0, 1, 2, 3, 4, 5, 6]
-    );
-    setSlotError(null);
-  };
-
-  const handleSubmitSlot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSlotError(null);
-    if (!selectedTpl) {
-      setSlotError('Selecciona o crea una plantilla primero.');
-      return;
-    }
-    if (!slotStart) {
-      setSlotError('Indica una hora de inicio válida.');
-      return;
-    }
-
-    const refExists =
-      slotType === 'fixed_media'
-        ? mediaItems.some((m) => m.id === slotRefId)
-        : slotType === 'series'
-        ? seriesList.some((s) => s.id === slotRefId)
-        : playlists.some((p) => p.id === slotRefId);
-
-    if (!slotRefId || !refExists) {
-      const label =
-        slotType === 'fixed_media'
-          ? 'un video válido del catálogo'
-          : slotType === 'series'
-          ? 'una serie válida'
-          : 'una playlist válida';
-      setSlotError(`Debes seleccionar ${label} antes de guardar la franja.`);
-      return;
-    }
-
-    if (slotEnd && slotEnd <= slotStart) {
-      setSlotError('La hora de fin debe ser posterior a la hora de inicio.');
-      return;
-    }
-
-    if (slotWithAds && adPods.length === 0) {
-      setSlotError(
-        'No hay tandas publicitarias creadas. Crea una en el apartado Publicidad o cambia a "Sin pausas".'
-      );
-      return;
-    }
-
-    const effectivePodId = slotWithAds ? slotAdPod || adPods[0]?.id || '' : '';
-    const effectiveInterval = slotWithAds ? Math.max(5, slotAdInterval || 15) : 0;
-    const effectiveSpots = slotWithAds && slotSpotsPerBreak > 0 ? slotSpotsPerBreak : undefined;
-
-    const cleanSlotDays =
-      slotDaysOfWeek.length > 0 && slotDaysOfWeek.length < 7
-        ? [...new Set(slotDaysOfWeek)].sort((a, b) => a - b)
-        : undefined;
-
-    const existingSlot = editingSlotId
-      ? selectedTpl.slots.find((s) => s.id === editingSlotId)
-      : undefined;
-
-    const payload: TemplateSlot = {
-      id: editingSlotId || generateId('sl'),
-      startTime: slotStart,
-      endTime: slotEnd.trim() ? slotEnd.trim() : undefined,
-      type: slotType,
-      isFixedTime: slotFixed,
-      refId: slotRefId,
-      ...(existingSlot?.guideLabel ? { guideLabel: existingSlot.guideLabel } : {}),
-      adPodId: effectivePodId,
-      adBreakIntervalMin: effectiveInterval,
-      ...(effectiveSpots ? { spotsPerBreak: effectiveSpots } : {}),
-      ...(cleanSlotDays ? { daysOfWeek: cleanSlotDays } : {}),
-    };
-
-    const nextSlots = editingSlotId
-      ? selectedTpl.slots.map((s) => (s.id === editingSlotId ? payload : s))
-      : [...selectedTpl.slots, payload];
-
-    await onSaveTemplate({ ...selectedTpl, slots: nextSlots }, false);
-    resetSlotForm();
+  const handleSortSlotsByTime = async () => {
+    if (!selectedTpl) return;
+    const sorted = [...selectedTpl.slots].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    setSlotOrderIds(sorted.map((s) => s.id));
+    await onSaveTemplate({ ...selectedTpl, slots: sorted }, false);
   };
 
   const handleToggleSlotDay = async (slot: TemplateSlot, dayIdx: number) => {
@@ -1085,7 +973,6 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
 
   const handleRemoveSlot = async (slotId: string) => {
     if (!selectedTpl) return;
-    if (editingSlotId === slotId) resetSlotForm();
     if (replacingSlotId === slotId) setReplacingSlotId(null);
     await onSaveTemplate(
       {
@@ -1578,55 +1465,8 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     }
   };
 
-  const renderRolePicker = (
-    role: FolderRole,
-    selectedPlaylistId: string,
-    onChangePlaylistId: (id: string) => void
-  ) => {
-    const isBusy = importingRole === role;
-    const populatedCategories = mediaCategories.filter(
-      (c) => (catalogCategoryCounts.get(c)?.length || 0) > 0
-    );
-    return (
-      <div className="flex items-center gap-1.5">
-        <select
-          value={selectedPlaylistId}
-          onChange={(e) => onChangePlaylistId(e.target.value)}
-          className="flex-1 min-w-0 bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
-        >
-          <option value="">Omitir / Sin asignar</option>
-          {populatedCategories.length > 0 && (
-            <optgroup label="Categorías del Catálogo">
-              {populatedCategories.map((c) => (
-                <option key={`cat_${c}`} value={`cat:${c}`}>
-                  Cat: {c} ({catalogCategoryCounts.get(c)?.length || 0})
-                </option>
-              ))}
-            </optgroup>
-          )}
-          <optgroup label="Playlists guardadas">
-            {playlists.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.mediaIds.length})
-              </option>
-            ))}
-          </optgroup>
-        </select>
-        <button
-          type="button"
-          disabled={Boolean(importingRole)}
-          onClick={() => void handlePickRoleFolder(role)}
-          className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-slate-700 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          {isBusy ? 'Escaneando...' : 'Carpeta'}
-        </button>
-      </div>
-    );
-  };
-
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <input
         ref={(el) => {
           folderInputRef.current = el;
@@ -1646,125 +1486,37 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         className="hidden"
       />
 
-      <div className="pb-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
+      <div className="pb-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-xl font-semibold text-white">
+          <h1 className="font-display text-lg sm:text-xl font-semibold text-white">
             Programación Diaria, Semanal y Mensual
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Arma una sola plantilla con tus archivos y carpetas existentes, marcando qué sale <strong className="text-slate-200">Diario</strong> y qué sale en <strong className="text-slate-200">Días específicos</strong>.
+            Crea tu plantilla, jala tus <strong className="text-slate-200">videos, series o playlists</strong> ya creados y asigna su horario directamente en cada fila.
           </p>
         </div>
-
         <div className="flex flex-wrap items-center gap-2">
-          {onApplyCatholicPreset && (
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => setPresetPromptOpen((v) => !v)}
-              className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-200 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Parrilla Regular Unificada
-            </button>
-          )}
           <button
             type="button"
-            onClick={() => setSmartOpen((v) => !v)}
-            className="px-3.5 py-2 bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/40 text-amber-300 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            onClick={() => templateFileInputRef.current?.click()}
+            title="Abrir una parrilla guardada en archivo .json"
+            className="px-3 py-1.5 bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            <Layers className="w-3.5 h-3.5" />
-            {smartOpen ? 'Ocultar Asistente por Carpetas' : 'Abrir Asistente por Carpetas'}
+            <Upload className="w-3.5 h-3.5" />
+            Abrir archivo
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCreateTemplate()}
+            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Nueva Plantilla
           </button>
         </div>
       </div>
 
-      {presetPromptOpen && onApplyCatholicPreset && (
-        <div className="bg-[#0C111B] border border-emerald-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5 max-w-2xl">
-            <div className="text-xs font-semibold text-emerald-200">
-              Cargar guía de horarios (05:45–23:50) con Gozo/Dolor/Gloria/Luminosos por día
-            </div>
-            <div className="text-[11px] text-slate-400">
-              Crea únicamente una <strong className="text-slate-200">plantilla de referencia</strong> con los horarios exactos, sin carpetas vacías, sin archivos falsos y sin modificar tu programación actual. Después puedes ir jalando tus archivos y guardarla en un archivo para reabrirla cuando quieras.
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => {
-                void (async () => {
-                  setGenerating(true);
-                  setGenError(null);
-                  setPresetPromptOpen(false);
-                  try {
-                    const res = await onApplyCatholicPreset(daysCount, {
-                      createMissingPlaceholders: false,
-                      referenceOnly: true,
-                    });
-                    if (res) {
-                      setSelectedTplId(res.templateId);
-                      setSmartFeedback({
-                        type: 'ok',
-                        text: `Guía de horarios cargada como referencia (${res.unmatchedLabels.length} franjas "Por asignar"). No se creó ninguna carpeta ni se modificó tu programación.`,
-                      });
-                    } else {
-                      setSmartFeedback({
-                        type: 'ok',
-                        text: 'Guía de horarios cargada como referencia.',
-                      });
-                    }
-                  } finally {
-                    setGenerating(false);
-                  }
-                })();
-              }}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg whitespace-nowrap"
-            >
-              Cargar solo guía de horarios (recomendado)
-            </button>
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => {
-                void (async () => {
-                  setGenerating(true);
-                  setGenError(null);
-                  setPresetPromptOpen(false);
-                  try {
-                    const res = await onApplyCatholicPreset(daysCount, {
-                      createMissingPlaceholders: false,
-                      referenceOnly: false,
-                    });
-                    if (res) {
-                      setSelectedTplId(res.templateId);
-                      setSmartFeedback({
-                        type: res.unmatchedLabels.length > 0 ? 'warn' : 'ok',
-                        text: `Plantilla cargada vinculando solo lo que ya tienes con contenido (sin carpetas vacías): ${res.matchedCount} horarios vinculados${res.unmatchedLabels.length > 0 ? ` · ${res.unmatchedLabels.length} quedaron "Por asignar"` : ''}${res.generatedDays > 0 ? ` · ${res.generatedDays} ${res.generatedDays === 1 ? 'día generado' : 'días generados'}` : ''}.`,
-                      });
-                    }
-                  } finally {
-                    setGenerating(false);
-                  }
-                })();
-              }}
-              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium rounded-lg whitespace-nowrap"
-            >
-              Auto-vincular con lo que ya tengo
-            </button>
-            <button
-              type="button"
-              onClick={() => setPresetPromptOpen(false)}
-              className="px-2.5 py-2 text-xs text-slate-400 hover:text-white"
-            >
-              Cancelar
-            </button>
-          </div>
-        </div>
-      )}
-
-      {!smartOpen && smartFeedback && (
+      {smartFeedback && (
         <div
           className={`rounded-lg px-4 py-2.5 text-xs border flex items-center justify-between gap-3 ${
             smartFeedback.type === 'warn'
@@ -1780,733 +1532,6 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
           >
             Cerrar
           </button>
-        </div>
-      )}
-
-      {/* Smart Folder & Playlist Channel Builder */}
-      {smartOpen && (
-        <div className="bg-[#111827] border border-amber-500/30 rounded-xl p-5 space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-4 pb-3 border-b border-slate-800">
-            <div>
-              <h2 className="font-display text-sm font-semibold text-white flex items-center gap-2">
-                <FolderOpen className="w-4 h-4 text-amber-400" />
-                Asistente Rápido por Carpetas, Series y Bloques
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Puedes crear una plantilla nueva o actualizar la plantilla seleccionada sin duplicar playlists de categorías.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {DAY_NAMES_SHORT.map((d, idx) => {
-                const on = smartDaysOfWeek.includes(idx);
-                return (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => handleToggleSmartDay(idx)}
-                    className={`px-2 py-1 rounded text-[11px] font-medium border ${
-                      on
-                        ? 'bg-amber-950/60 border-amber-600/60 text-amber-300'
-                        : 'bg-[#0B0F17] border-slate-800 text-slate-500'
-                    }`}
-                  >
-                    {d}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Save Mode + Template Name + Opening time */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 items-end">
-            <div className="md:col-span-4 space-y-1">
-              <label className="text-[11px] text-slate-400 block">Al armar la plantilla</label>
-              <div className="grid grid-cols-2 gap-1 bg-[#111827] border border-slate-700 rounded-lg p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setSmartSaveMode('create')}
-                  className={`py-1 rounded font-medium ${
-                    smartSaveMode === 'create'
-                      ? 'bg-amber-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Crear nueva
-                </button>
-                <button
-                  type="button"
-                  disabled={!selectedTpl}
-                  onClick={() => {
-                    if (selectedTpl) {
-                      setSmartSaveMode('update');
-                      setSmartTemplateName(selectedTpl.name);
-                      setSmartDaysOfWeek(selectedTpl.daysOfWeek);
-                    }
-                  }}
-                  className={`py-1 rounded font-medium disabled:opacity-40 ${
-                    smartSaveMode === 'update'
-                      ? 'bg-amber-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Actualizar actual
-                </button>
-              </div>
-            </div>
-            <div className="md:col-span-4 space-y-1">
-              <label className="text-[11px] text-slate-400 block">Nombre de la Plantilla</label>
-              <input
-                type="text"
-                value={smartTemplateName}
-                onChange={(e) => setSmartTemplateName(e.target.value)}
-                className="w-full bg-[#111827] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
-              />
-            </div>
-            <div className="md:col-span-2 space-y-1">
-              <label className="text-[11px] text-slate-400 block">Inicio Emisión</label>
-              <input
-                type="time"
-                value={broadcastStart}
-                onChange={(e) => setBroadcastStart(e.target.value)}
-                className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
-              />
-            </div>
-            <div className="md:col-span-2 space-y-1">
-              <label className="text-[11px] text-slate-400 block">Cierre Emisión</label>
-              <input
-                type="time"
-                value={broadcastEnd}
-                onChange={(e) => setBroadcastEnd(e.target.value)}
-                className="w-full bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
-              />
-            </div>
-          </div>
-
-          {/* 6 Content Role Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {/* Infantil */}
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">1. Carpeta Infantil</span>
-                <span className="text-[11px] text-slate-400 font-mono">Bloque horario</span>
-              </div>
-              {renderRolePicker('infantil', infantilPlaylistId, setInfantilPlaylistId)}
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-slate-400 block">Inicio</label>
-                  <input
-                    type="time"
-                    value={infantilStart}
-                    onChange={(e) => setInfantilStart(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400 block">Fin</label>
-                  <input
-                    type="time"
-                    value={infantilEnd}
-                    onChange={(e) => setInfantilEnd(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Prédicas */}
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">2. Carpeta Prédicas</span>
-                <span className="text-[11px] text-slate-400 font-mono">1 prédica/turno</span>
-              </div>
-              {renderRolePicker('predicas', predicasPlaylistId, setPredicasPlaylistId)}
-              <div className="grid grid-cols-2 gap-2 items-end">
-                <div>
-                  <label className="text-[10px] text-slate-400 block">Turno Mañana</label>
-                  <input
-                    type="time"
-                    value={predicasStart}
-                    onChange={(e) => setPredicasStart(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer mb-0.5">
-                    <input
-                      type="checkbox"
-                      checked={enablePredicasEvening}
-                      onChange={(e) => setEnablePredicasEvening(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    Turno Noche
-                  </label>
-                  <input
-                    type="time"
-                    disabled={!enablePredicasEvening}
-                    value={predicasStartEvening}
-                    onChange={(e) => setPredicasStartEvening(e.target.value)}
-                    className="w-full bg-[#111827] disabled:opacity-40 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Música */}
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">3. Carpeta Música</span>
-                <span className="text-[11px] text-slate-400 font-mono">Bloque continuo</span>
-              </div>
-              {renderRolePicker('musica', musicaPlaylistId, setMusicaPlaylistId)}
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] text-slate-400 block">Inicio</label>
-                  <input
-                    type="time"
-                    value={musicaStart}
-                    onChange={(e) => setMusicaStart(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400 block">Fin</label>
-                  <input
-                    type="time"
-                    value={musicaEnd}
-                    onChange={(e) => setMusicaEnd(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Películas */}
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">4. Carpeta Películas</span>
-                <span className="text-[11px] text-slate-400 font-mono">Rotación diaria</span>
-              </div>
-              {renderRolePicker('peliculas', peliculasPlaylistId, setPeliculasPlaylistId)}
-              <div className="grid grid-cols-2 gap-2 items-end">
-                <div>
-                  <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer mb-0.5">
-                    <input
-                      type="checkbox"
-                      checked={enablePeliculasAfternoon}
-                      onChange={(e) => setEnablePeliculasAfternoon(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    Cine Tarde
-                  </label>
-                  <input
-                    type="time"
-                    disabled={!enablePeliculasAfternoon}
-                    value={peliculasStartAfternoon}
-                    onChange={(e) => setPeliculasStartAfternoon(e.target.value)}
-                    className="w-full bg-[#111827] disabled:opacity-40 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer mb-0.5">
-                    <input
-                      type="checkbox"
-                      checked={enablePeliculasNight}
-                      onChange={(e) => setEnablePeliculasNight(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    Cine Estelar
-                  </label>
-                  <input
-                    type="time"
-                    disabled={!enablePeliculasNight}
-                    value={peliculasStartNight}
-                    onChange={(e) => setPeliculasStartNight(e.target.value)}
-                    className="w-full bg-[#111827] disabled:opacity-40 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Videos Cortos */}
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">5. Videos Cortos</span>
-                <span className="text-[11px] text-slate-400 font-mono">Apertura + huecos</span>
-              </div>
-              {renderRolePicker(
-                'videos_cortos',
-                videosCortosPlaylistId,
-                setVideosCortosPlaylistId
-              )}
-              <p className="text-[11px] text-slate-500">
-                Cubre el inicio ({broadcastStart}) antes del primer bloque fijo y rellena huecos exactos.
-              </p>
-            </div>
-
-            {/* Publicidad */}
-            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">6. Publicidad</span>
-                <span className="text-[11px] text-slate-400 font-mono">Automático</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={smartAdPodId}
-                  onChange={(e) => setSmartAdPodId(e.target.value)}
-                  className="flex-1 min-w-0 bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value="">Sin publicidad automática</option>
-                  {mediaCategories
-                    .filter(
-                      (c) =>
-                        inferBaseCategoryFromLabel(c) === 'ad' &&
-                        (catalogCategoryCounts.get(c)?.length || 0) > 0
-                    )
-                    .map((c) => (
-                      <option key={`adcat_${c}`} value={`cat:${c}`}>
-                        Cat: {c} ({catalogCategoryCounts.get(c)?.length || 0} spots)
-                      </option>
-                    ))}
-                  {adPods.map((pod) => (
-                    <option key={pod.id} value={pod.id}>
-                      {pod.name} ({pod.spotIds.length} spots)
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={Boolean(importingRole)}
-                  onClick={() => void handlePickRoleFolder('publicidad')}
-                  className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-slate-700 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  {importingRole === 'publicidad' ? 'Escaneando...' : 'Carpeta'}
-                </button>
-              </div>
-
-              {adPods.length === 0 && (
-                <p className="text-[11px] text-amber-300/90">
-                  Aún no hay tandas creadas. Importa una carpeta aquí o crea una en la pestaña Publicidad.
-                </p>
-              )}
-
-              <div className="grid grid-cols-2 gap-1 bg-[#111827] border border-slate-800 rounded p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setSmartAdMode('windows')}
-                  className={`py-1 rounded font-medium transition-colors ${
-                    smartAdMode === 'windows'
-                      ? 'bg-amber-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Por tramos horarios
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSmartAdMode('interval')}
-                  className={`py-1 rounded font-medium transition-colors ${
-                    smartAdMode === 'interval'
-                      ? 'bg-amber-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Cada X min
-                </button>
-              </div>
-
-              {smartAdMode === 'windows' ? (
-                <div className="space-y-1.5">
-                  {smartAdWindows.map((w) => (
-                    <div key={w.id} className="grid grid-cols-12 gap-1 items-center">
-                      <input
-                        type="time"
-                        value={w.startTime}
-                        onChange={(e) =>
-                          setSmartAdWindows((prev) =>
-                            prev.map((row) =>
-                              row.id === w.id ? { ...row, startTime: e.target.value } : row
-                            )
-                          )
-                        }
-                        className="col-span-4 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-[11px] font-mono text-white"
-                      />
-                      <input
-                        type="time"
-                        value={w.endTime}
-                        onChange={(e) =>
-                          setSmartAdWindows((prev) =>
-                            prev.map((row) =>
-                              row.id === w.id ? { ...row, endTime: e.target.value } : row
-                            )
-                          )
-                        }
-                        className="col-span-4 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-[11px] font-mono text-white"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        max={24}
-                        value={w.count}
-                        title="Cantidad de publicidades en este tramo"
-                        onChange={(e) =>
-                          setSmartAdWindows((prev) =>
-                            prev.map((row) =>
-                              row.id === w.id
-                                ? { ...row, count: Number(e.target.value) || 1 }
-                                : row
-                            )
-                          )
-                        }
-                        className="col-span-3 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-[11px] font-mono text-white text-center"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSmartAdWindows((prev) => prev.filter((row) => row.id !== w.id))
-                        }
-                        className="col-span-1 text-slate-500 hover:text-red-400 flex justify-center"
-                        aria-label="Quitar tramo"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSmartAdWindows((prev) => [
-                        ...prev,
-                        {
-                          id: generateId('win'),
-                          startTime: '14:00',
-                          endTime: broadcastEnd || '23:50',
-                          count: 5,
-                          adPodId: '',
-                          mode: 'single_spot_rotate',
-                        },
-                      ])
-                    }
-                    className="text-[11px] text-amber-400 hover:text-amber-300 font-medium inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-3 h-3" />
-                    Agregar tramo horario
-                  </button>
-                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70">
-                    <label className="text-[11px] text-slate-400">
-                      Spots por corte <span className="text-slate-500">(1 = rotativo · 0 = todos)</span>
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={30}
-                      value={smartSpotsPerBreak}
-                      onChange={(e) =>
-                        setSmartSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
-                      }
-                      className="w-16 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-center"
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] text-slate-400">Insertar corte cada (min)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={60}
-                      value={smartAdIntervalMin}
-                      onChange={(e) => setSmartAdIntervalMin(Number(e.target.value) || 0)}
-                      className="w-20 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-center"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] text-slate-400">
-                      Spots por corte <span className="text-slate-500">(0 = toda la tanda)</span>
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={30}
-                      value={smartSpotsPerBreak}
-                      onChange={(e) =>
-                        setSmartSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
-                      }
-                      className="w-20 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-center"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Custom Freeform Slots & Series inside the Wizard */}
-          <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-semibold text-white">
-                  Bloques Personalizados / Series (Opcional)
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  Agrega documentales, Liturgia de las Horas, Series u otros horarios fijos sin esperar a editar la tabla.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleAddSmartCustomSlot}
-                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Agregar bloque
-              </button>
-            </div>
-
-            {smartCustomSlots.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {smartCustomSlots.map((cs) => (
-                  <div
-                    key={cs.id}
-                    className="grid grid-cols-12 gap-2 items-center bg-[#111827] border border-slate-800 rounded-lg p-2"
-                  >
-                    <input
-                      type="time"
-                      step="1"
-                      value={cs.startTime}
-                      onChange={(e) =>
-                        setSmartCustomSlots((prev) =>
-                          prev.map((row) =>
-                            row.id === cs.id ? { ...row, startTime: e.target.value } : row
-                          )
-                        )
-                      }
-                      className="col-span-4 sm:col-span-2 bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                      aria-label="Hora inicio bloque personalizado"
-                    />
-                    <input
-                      type="time"
-                      step="1"
-                      value={cs.endTime || ''}
-                      title="Hora fin opcional"
-                      onChange={(e) =>
-                        setSmartCustomSlots((prev) =>
-                          prev.map((row) =>
-                            row.id === cs.id ? { ...row, endTime: e.target.value } : row
-                          )
-                        )
-                      }
-                      className="col-span-4 sm:col-span-2 bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"
-                      aria-label="Hora fin opcional"
-                    />
-                    <select
-                      value={cs.type}
-                      onChange={(e) => {
-                        const t = e.target.value as TemplateSlotType;
-                        const nextRef =
-                          t === 'series'
-                            ? seriesList[0]?.id || ''
-                            : t === 'fixed_media'
-                            ? mediaItems[0]?.id || ''
-                            : playlists[0]?.id || '';
-                        setSmartCustomSlots((prev) =>
-                          prev.map((row) =>
-                            row.id === cs.id ? { ...row, type: t, refId: nextRef } : row
-                          )
-                        );
-                      }}
-                      className="col-span-4 sm:col-span-2 bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                    >
-                      <option value="series">Serie</option>
-                      <option value="fixed_media">Video</option>
-                      <option value="playlist">Playlist</option>
-                      <option value="playlist_rotate">Rotativa</option>
-                    </select>
-                    <select
-                      value={cs.refId}
-                      onChange={(e) =>
-                        setSmartCustomSlots((prev) =>
-                          prev.map((row) =>
-                            row.id === cs.id ? { ...row, refId: e.target.value } : row
-                          )
-                        )
-                      }
-                      className="col-span-7 sm:col-span-3 bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                    >
-                      <option value="">Seleccionar...</option>
-                      {cs.type === 'series' &&
-                        seriesList.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.title}
-                          </option>
-                        ))}
-                      {cs.type === 'fixed_media' &&
-                        mediaItems.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.title}
-                          </option>
-                        ))}
-                      {(cs.type === 'playlist' || cs.type === 'playlist_rotate') &&
-                        playlists.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                    </select>
-                    <label className="col-span-3 sm:col-span-1 inline-flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={cs.isFixedTime}
-                        onChange={(e) =>
-                          setSmartCustomSlots((prev) =>
-                            prev.map((row) =>
-                              row.id === cs.id
-                                ? { ...row, isFixedTime: e.target.checked }
-                                : row
-                            )
-                          )
-                        }
-                        className="accent-amber-500"
-                      />
-                      Fijo
-                    </label>
-                    <label className="col-span-1 sm:col-span-1 inline-flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer" title="Permitir pausas publicitarias">
-                      <input
-                        type="checkbox"
-                        checked={cs.allowAds}
-                        onChange={(e) =>
-                          setSmartCustomSlots((prev) =>
-                            prev.map((row) =>
-                              row.id === cs.id ? { ...row, allowAds: e.target.checked } : row
-                            )
-                          )
-                        }
-                        className="accent-amber-500"
-                      />
-                      Pub
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSmartCustomSlots((prev) => prev.filter((row) => row.id !== cs.id))
-                      }
-                      className="col-span-1 flex justify-end text-slate-500 hover:text-red-400"
-                      aria-label="Eliminar bloque personalizado"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                    <div className="col-span-12 flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/70 text-[10px]">
-                      <span className="text-slate-400 mr-1">Emisión:</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSmartCustomSlots((prev) =>
-                            prev.map((row) =>
-                              row.id === cs.id ? { ...row, daysOfWeek: undefined } : row
-                            )
-                          )
-                        }
-                        className={`px-2 py-0.5 rounded border font-medium ${
-                          !cs.daysOfWeek || cs.daysOfWeek.length === 0 || cs.daysOfWeek.length >= 7
-                            ? 'bg-emerald-950/50 border-emerald-500/60 text-emerald-300'
-                            : 'bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        Diario
-                      </button>
-                      {DAY_NAMES_SHORT.map((dLabel, dIdx) => {
-                        const active =
-                          !cs.daysOfWeek ||
-                          cs.daysOfWeek.length === 0 ||
-                          cs.daysOfWeek.includes(dIdx);
-                        return (
-                          <button
-                            key={dLabel}
-                            type="button"
-                            onClick={() =>
-                              setSmartCustomSlots((prev) =>
-                                prev.map((row) => {
-                                  if (row.id !== cs.id) return row;
-                                  const base =
-                                    !row.daysOfWeek || row.daysOfWeek.length === 0
-                                      ? [0, 1, 2, 3, 4, 5, 6]
-                                      : [...row.daysOfWeek];
-                                  const next = base.includes(dIdx)
-                                    ? base.filter((x) => x !== dIdx)
-                                    : [...base, dIdx].sort((a, b) => a - b);
-                                  if (next.length === 0) return row;
-                                  return {
-                                    ...row,
-                                    daysOfWeek: next.length === 7 ? undefined : next,
-                                  };
-                                })
-                              )
-                            }
-                            className={`px-1.5 py-0.5 rounded border font-mono ${
-                              active && cs.daysOfWeek && cs.daysOfWeek.length < 7
-                                ? 'bg-amber-950/60 border-amber-500/70 text-amber-300'
-                                : active
-                                ? 'bg-slate-800/70 border-slate-700 text-slate-300'
-                                : 'bg-[#0B0F17] border-slate-800 text-slate-600'
-                            }`}
-                          >
-                            {dLabel.slice(0, 2)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Dedicated Filler Folder / Playlist Bar */}
-          <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-[240px]">
-              <div className="text-xs font-semibold text-white">
-                Carpeta / Playlist Exclusiva de Relleno
-              </div>
-              <div className="text-[11px] text-slate-400">
-                Completa los huecos hasta el siguiente horario fijo o cierre, descontando la duración de pausas publicitarias.
-              </div>
-            </div>
-            <div className="w-full md:w-96">
-              {renderRolePicker('relleno', fillerPlaylistId, setFillerPlaylistId)}
-            </div>
-          </div>
-
-          {smartFeedback && (
-            <div
-              className={`rounded-lg px-4 py-2.5 text-xs border ${
-                smartFeedback.type === 'warn'
-                  ? 'bg-amber-950/30 border-amber-700/60 text-amber-200'
-                  : 'bg-emerald-950/30 border-emerald-700/60 text-emerald-300'
-              }`}
-            >
-              {smartFeedback.text}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <span className="text-[11px] text-slate-400">
-              {smartSaveMode === 'update' && selectedTpl
-                ? `Se actualizará la plantilla "${selectedTpl.name}" sin crear duplicados.`
-                : 'Se creará una nueva plantilla y se generará el rango elegido.'}
-            </span>
-            <button
-              type="button"
-              disabled={generating || Boolean(importingRole)}
-              onClick={() => void handleBuildAndGenerateSmart()}
-              className="px-4 py-2.5 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center gap-2 whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {generating
-                ? 'Generando...'
-                : smartSaveMode === 'update' && selectedTpl
-                ? `Actualizar y Generar ${daysCount} ${daysCount === 1 ? 'Día' : 'Días'}`
-                : `Armar Plantilla y Generar ${daysCount} ${daysCount === 1 ? 'Día' : 'Días'}`}
-            </button>
-          </div>
         </div>
       )}
 
@@ -2774,8 +1799,8 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
       )}
 
       {/* Templates Editor */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-4 space-y-2.5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="lg:col-span-3 space-y-2 lg:sticky lg:top-0 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto pr-1">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-xs font-semibold text-slate-300">Plantillas Semanales</h2>
             <div className="flex items-center gap-2">
@@ -2786,7 +1811,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                 className="text-xs text-sky-300 hover:text-sky-200 font-medium inline-flex items-center gap-1"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Abrir archivo
+                Abrir
               </button>
               <button
                 type="button"
@@ -2794,13 +1819,13 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                 className="text-xs text-amber-400 hover:text-amber-300 font-medium inline-flex items-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Nueva Plantilla
+                Nueva
               </button>
             </div>
           </div>
           {templates.length === 0 ? (
             <div className="bg-[#111827] border border-dashed border-slate-800 rounded-xl p-5 text-center text-xs text-slate-500">
-              No hay plantillas creadas todavía. Pulsa &ldquo;Nueva Plantilla&rdquo; o usa el Asistente por Carpetas.
+              No hay plantillas creadas todavía. Pulsa &ldquo;Nueva Plantilla&rdquo; o abre un archivo guardado.
             </div>
           ) : (
             templates.map((tpl) => {
@@ -2860,7 +1885,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         </div>
 
         {selectedTpl && (
-          <div className="lg:col-span-8 bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-5">
+          <div className="lg:col-span-9 min-w-0 bg-[#111827] border border-slate-800 rounded-xl p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <CalendarRange className="w-4 h-4 text-amber-400 shrink-0" />
@@ -2999,320 +2024,21 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                       </option>
                     ))}
                 </select>
-                <button
-                  type="button"
-                  disabled={Boolean(importingRole)}
-                  onClick={() => void handlePickRoleFolder('relleno')}
-                  className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-slate-700 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  + Carpeta Relleno
-                </button>
               </div>
             </div>
 
-            {/* Add / Edit Template Slot */}
-            <form
-              onSubmit={(e) => void handleSubmitSlot(e)}
-              className={`bg-[#0B0F17] border rounded-lg p-3.5 space-y-3 ${
-                editingSlotId ? 'border-amber-500/60' : 'border-slate-800'
-              }`}
-            >
-              {editingSlotId && (
-                <div className="flex items-center justify-between text-[11px] text-amber-300 font-medium">
-                  <span>Editando franja existente</span>
-                  <button
-                    type="button"
-                    onClick={resetSlotForm}
-                    className="text-slate-400 hover:text-white inline-flex items-center gap-1"
-                  >
-                    <X className="w-3 h-3" />
-                    Cancelar edición
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
-                <div className="sm:col-span-2 space-y-1">
-                  <label className="text-[11px] text-slate-400 block">Inicio</label>
-                  <input
-                    type="time"
-                    step="1"
-                    value={slotStart}
-                    onChange={(e) => setSlotStart(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-white"
-                  />
-                </div>
-
-                <div className="sm:col-span-2 space-y-1">
-                  <label className="text-[11px] text-slate-400 block">
-                    {slotType === 'playlist' ? 'Fin Playlist' : 'Fin (opc.)'}
-                  </label>
-                  <input
-                    type="time"
-                    step="1"
-                    value={slotEnd}
-                    onChange={(e) => setSlotEnd(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-white"
-                  />
-                </div>
-
-                <div className="sm:col-span-3 space-y-1">
-                  <label className="text-[11px] text-slate-400 block">Tipo</label>
-                  <select
-                    value={slotType}
-                    onChange={(e) => handleSlotTypeChange(e.target.value as TemplateSlotType)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
-                  >
-                    <option value="fixed_media">Media / Video ({mediaItems.length})</option>
-                    <option value="series">Serie ({seriesList.length})</option>
-                    <option value="playlist">Playlist Horaria ({playlists.length})</option>
-                    <option value="playlist_rotate">Playlist Rotativa 1/día ({playlists.length})</option>
-                  </select>
-                </div>
-
-                <div className="col-span-2 sm:col-span-5 space-y-1">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <label className="text-[11px] text-slate-400 block">Contenido</label>
-                    {slotType === 'fixed_media' && (
-                      <select
-                        value={slotMediaCatFilter}
-                        onChange={(e) => handleSlotMediaCatFilterChange(e.target.value)}
-                        aria-label="Filtrar categoría"
-                        className="bg-[#111827] border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300"
-                      >
-                        <option value="all">Todas</option>
-                        {mediaCategories.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                  <select
-                    value={slotRefId}
-                    onChange={(e) => setSlotRefId(e.target.value)}
-                    className="w-full bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
-                  >
-                    <option value="">
-                      {slotType === 'fixed_media'
-                        ? filteredSlotMedia.length === 0
-                          ? 'Sin videos en esta categoría...'
-                          : 'Seleccionar video...'
-                        : slotType === 'series'
-                        ? seriesList.length === 0
-                          ? 'Aún no hay series creadas...'
-                          : 'Seleccionar serie...'
-                        : playlists.length === 0
-                        ? 'Aún no hay playlists creadas...'
-                        : 'Seleccionar playlist...'}
-                    </option>
-                    {slotType === 'fixed_media' &&
-                      filteredSlotMedia.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.title} ({Math.round(m.durationSec / 60)}m · {getItemCategoryLabel(m)})
-                        </option>
-                      ))}
-                    {slotType === 'series' &&
-                      seriesList.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.title} ({s.episodes.length} eps)
-                        </option>
-                      ))}
-                    {(slotType === 'playlist' || slotType === 'playlist_rotate') &&
-                      playlists.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.mediaIds.length} videos)
-                        </option>
-                      ))}
-                  </select>
-                </div>
+            {slotError && (
+              <div className="text-[11px] text-amber-200 bg-amber-950/35 border border-amber-700/60 rounded px-3 py-1.5 flex items-center justify-between gap-2">
+                <span>{slotError}</span>
+                <button
+                  type="button"
+                  onClick={() => setSlotError(null)}
+                  className="text-amber-300 hover:text-white underline shrink-0"
+                >
+                  Cerrar
+                </button>
               </div>
-
-              {/* Frequency (Diario vs Días específicos) */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-slate-400 mr-1">Emisión:</span>
-                  <button
-                    type="button"
-                    onClick={() => setSlotDaysOfWeek([0, 1, 2, 3, 4, 5, 6])}
-                    className={`px-2 py-0.5 rounded border font-medium transition-colors ${
-                      slotDaysOfWeek.length === 7
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'bg-[#111827] border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Diario
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSlotDaysOfWeek([0, 1, 2, 3, 4])}
-                    className={`px-2 py-0.5 rounded border font-medium transition-colors ${
-                      slotDaysOfWeek.length === 5 &&
-                      [0, 1, 2, 3, 4].every((d) => slotDaysOfWeek.includes(d))
-                        ? 'bg-amber-600 border-amber-500 text-white'
-                        : 'bg-[#111827] border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Lun–Vie
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSlotDaysOfWeek([5, 6])}
-                    className={`px-2 py-0.5 rounded border font-medium transition-colors ${
-                      slotDaysOfWeek.length === 2 &&
-                      slotDaysOfWeek.includes(5) &&
-                      slotDaysOfWeek.includes(6)
-                        ? 'bg-amber-600 border-amber-500 text-white'
-                        : 'bg-[#111827] border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Sáb–Dom
-                  </button>
-                  <span className="text-slate-600 px-1">|</span>
-                  {DAY_NAMES_SHORT.map((dLabel, dIdx) => {
-                    const active = slotDaysOfWeek.includes(dIdx);
-                    return (
-                      <button
-                        key={dLabel}
-                        type="button"
-                        onClick={() =>
-                          setSlotDaysOfWeek((prev) => {
-                            if (prev.includes(dIdx)) {
-                              const next = prev.filter((x) => x !== dIdx);
-                              return next.length === 0 ? prev : next;
-                            }
-                            return [...prev, dIdx].sort((a, b) => a - b);
-                          })
-                        }
-                        className={`px-2 py-0.5 rounded border font-mono transition-colors ${
-                          active
-                            ? slotDaysOfWeek.length === 7
-                              ? 'bg-emerald-950/50 border-emerald-600/60 text-emerald-300'
-                              : 'bg-amber-950/60 border-amber-500/70 text-amber-300'
-                            : 'bg-[#111827] border-slate-800 text-slate-500 hover:text-slate-300'
-                        }`}
-                      >
-                        {dLabel.slice(0, 2)}
-                      </button>
-                    );
-                  })}
-                </div>
-                <span className="text-[10px] font-mono text-slate-400">
-                  {formatSlotDaysLabel(slotDaysOfWeek)}
-                </span>
-              </div>
-
-              {/* Pause option & submit row */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="inline-flex rounded-lg bg-[#111827] border border-slate-700 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setSlotWithAds(false)}
-                      className={`px-2.5 py-1 rounded font-medium transition-colors ${
-                        !slotWithAds
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Sin pausas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSlotWithAds(true)}
-                      className={`px-2.5 py-1 rounded font-medium transition-colors ${
-                        slotWithAds
-                          ? 'bg-amber-600 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Con pausas
-                    </button>
-                  </div>
-
-                  {slotWithAds &&
-                    (adPods.length === 0 ? (
-                      <span className="text-[11px] text-amber-300">
-                        Sin tandas creadas. Crea una en Publicidad.
-                      </span>
-                    ) : (
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={slotAdPod}
-                          onChange={(e) => setSlotAdPod(e.target.value)}
-                          className="bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs text-white"
-                        >
-                          {adPods.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                          <span>Cada</span>
-                          <input
-                            type="number"
-                            min={5}
-                            max={60}
-                            value={slotAdInterval}
-                            onChange={(e) => setSlotAdInterval(Number(e.target.value) || 15)}
-                            className="w-14 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center"
-                          />
-                          <span>min</span>
-                        </div>
-                        <div
-                          className="flex items-center gap-1 text-[11px] text-slate-400"
-                          title="Cantidad de spots rotativos por cada corte (0 = toda la tanda)"
-                        >
-                          <span>Spots/corte</span>
-                          <input
-                            type="number"
-                            min={0}
-                            max={30}
-                            value={slotSpotsPerBreak}
-                            onChange={(e) =>
-                              setSlotSpotsPerBreak(Math.max(0, Number(e.target.value) || 0))
-                            }
-                            className="w-14 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center"
-                          />
-                        </div>
-                      </div>
-                    ))}
-
-                  {!slotWithAds && (
-                    <span className="text-[11px] text-slate-500">
-                      Ideal para videos ≤ 15 min (sin cortes intermedios)
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={slotFixed}
-                      onChange={(e) => setSlotFixed(e.target.checked)}
-                      className="accent-amber-500"
-                    />
-                    Horario fijo
-                  </label>
-                  <button
-                    type="submit"
-                    className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded whitespace-nowrap"
-                  >
-                    {editingSlotId ? 'Guardar cambios' : '+ Franja'}
-                  </button>
-                </div>
-              </div>
-
-              {slotError && (
-                <div className="text-[11px] text-amber-200 bg-amber-950/35 border border-amber-700/60 rounded px-3 py-1.5">
-                  {slotError}
-                </div>
-              )}
-            </form>
+            )}
 
             {/* Collapsible Drag-and-Drop Catalog Strip (Videos, Series & existing Playlists — zero auto-created folders) */}
             <div className="bg-[#0B0F17] border border-slate-800 rounded-xl overflow-hidden">
@@ -3518,9 +2244,27 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
               )}
             </div>
 
-            {/* Slots Table (Drop Zone) */}
+            {/* Slots Table Header Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>
+                <strong className="text-slate-200">{selectedTpl.slots.length}</strong>{' '}
+                {selectedTpl.slots.length === 1 ? 'bloque' : 'bloques'} · Edita la hora de inicio, fin y modo directamente en cada fila.
+              </span>
+              {selectedTpl.slots.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void handleSortSlotsByTime()}
+                  className="px-2.5 py-1 rounded bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-amber-300 inline-flex items-center gap-1 transition-colors"
+                >
+                  <ArrowUpDown className="w-3 h-3" />
+                  Ordenar por hora
+                </button>
+              )}
+            </div>
+
+            {/* Slots Table (Drop Zone with Sticky Header & Scroll) */}
             <div
-              className={`overflow-x-auto rounded-lg border transition-colors ${
+              className={`max-h-[62vh] overflow-auto rounded-lg border transition-colors ${
                 isTplTableDropOver
                   ? 'border-amber-500 ring-1 ring-amber-500/40'
                   : 'border-slate-800/70'
@@ -3564,15 +2308,15 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                 </div>
               )}
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-[#111827] shadow-sm">
                   <tr className="border-b border-slate-800 text-[11px] text-slate-400">
                     <th className="py-2 pl-2 pr-1 w-6" aria-label="Mover" />
-                    <th className="py-2 px-3">Horario</th>
-                    <th className="py-2 px-3">Tipo</th>
-                    <th className="py-2 px-3">Contenido Asignado</th>
-                    <th className="py-2 px-3">Días de Emisión</th>
-                    <th className="py-2 px-3">Pausas</th>
-                    <th className="py-2 px-3 text-right">Acciones</th>
+                    <th className="py-2 px-2.5">Horario (Inicio / Fin)</th>
+                    <th className="py-2 px-2">Tipo</th>
+                    <th className="py-2 px-2.5">Contenido</th>
+                    <th className="py-2 px-2">Días</th>
+                    <th className="py-2 px-2">Pausas</th>
+                    <th className="py-2 px-2.5 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -3586,13 +2330,17 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                               : 'border-slate-700/80'
                           }`}
                         >
-                          Arrastra un video o agrega una serie/playlist arriba para empezar esta plantilla (sirve para 1 día, semanal y mensual).
+                          Arrastra o pulsa + en tus videos, series o playlists de arriba para armar tu parrilla.
                         </div>
                       </td>
                     </tr>
                   ) : (
-                    [...selectedTpl.slots]
-                      .sort((a, b) => a.startTime.localeCompare(b.startTime))
+                    (slotOrderIds.length > 0
+                      ? slotOrderIds
+                          .map((id) => selectedTpl.slots.find((s) => s.id === id))
+                          .filter((s): s is TemplateSlot => Boolean(s))
+                      : [...selectedTpl.slots].sort((a, b) => a.startTime.localeCompare(b.startTime))
+                    )
                       .map((slot) => {
                         const isDropRow = dropTargetSlotId === slot.id;
                         const isDailySlot =
@@ -3635,22 +2383,59 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                             className={`${
                               !slot.refId ? 'bg-amber-950/10' : ''
                             } ${
-                              editingSlotId === slot.id ? 'bg-amber-950/20' : ''
-                            } ${
                               isDropRow ? 'border-t-2 border-t-amber-400 bg-amber-950/15' : ''
                             } ${draggingSlotId === slot.id ? 'opacity-50' : ''}`}
                           >
-                            <td className="py-2.5 pl-2 pr-1 text-slate-500 cursor-grab active:cursor-grabbing">
+                            <td className="py-2 pl-2 pr-1 text-slate-500 cursor-grab active:cursor-grabbing">
                               <GripVertical className="w-3.5 h-3.5" />
                             </td>
-                            <td className="py-2.5 px-3 font-mono text-slate-200 tabular-nums whitespace-nowrap">
-                              {slot.startTime}
-                              {slot.endTime ? ` – ${slot.endTime}` : ''}{' '}
-                              <span
-                                className={slot.isFixedTime ? 'text-amber-400' : 'text-slate-500'}
-                              >
-                                {slot.isFixedTime ? '· Fijo' : '· Sec.'}
-                              </span>
+                            <td className="py-2 px-2.5 whitespace-nowrap">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="time"
+                                  aria-label="Hora de inicio"
+                                  value={slot.startTime.slice(0, 5)}
+                                  onFocus={() => setFocusedSlotTimeId(slot.id)}
+                                  onBlur={() => setFocusedSlotTimeId(null)}
+                                  onChange={(e) =>
+                                    void handleUpdateSlotInline(slot.id, {
+                                      startTime: e.target.value,
+                                    })
+                                  }
+                                  className="bg-[#0B0F17] border border-slate-700 hover:border-amber-500/60 focus:border-amber-500 rounded px-1.5 py-0.5 text-[11px] font-mono text-white w-[88px]"
+                                />
+                                <span className="text-slate-600 text-[10px]">–</span>
+                                <input
+                                  type="time"
+                                  aria-label="Hora de fin opcional"
+                                  title="Hora de fin (opcional)"
+                                  value={(slot.endTime || '').slice(0, 5)}
+                                  onFocus={() => setFocusedSlotTimeId(slot.id)}
+                                  onBlur={() => setFocusedSlotTimeId(null)}
+                                  onChange={(e) =>
+                                    void handleUpdateSlotInline(slot.id, {
+                                      endTime: e.target.value,
+                                    })
+                                  }
+                                  className="bg-[#0B0F17] border border-slate-800 hover:border-slate-600 focus:border-amber-500 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-300 w-[88px]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleUpdateSlotInline(slot.id, {
+                                      isFixedTime: !slot.isFixedTime,
+                                    })
+                                  }
+                                  title="Clic para cambiar entre horario fijo y secuencial"
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                                    slot.isFixedTime
+                                      ? 'bg-amber-950/50 border-amber-600/60 text-amber-300'
+                                      : 'bg-slate-800/70 border-slate-700 text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {slot.isFixedTime ? 'Fijo' : 'Sec.'}
+                                </button>
+                              </div>
                             </td>
                             <td className="py-2.5 px-3 text-slate-400 whitespace-nowrap">
                               {slot.type === 'fixed_media'
@@ -3753,15 +2538,6 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                               >
                                 <RefreshCw className="w-3 h-3" />
                                 {slot.refId ? 'Reemplazar' : 'Asignar'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleStartEditSlot(slot)}
-                                aria-label="Editar franja"
-                                title="Editar franja"
-                                className="p-1 text-slate-500 hover:text-amber-300 mr-1"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
@@ -4046,7 +2822,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
 
               {adPods.length === 0 && (
                 <div className="bg-amber-950/30 border border-amber-700/50 rounded-lg px-3 py-2 text-[11px] text-amber-200">
-                  Aún no hay tandas publicitarias creadas. Crea una en la sección <strong>Publicidad</strong> o importa una carpeta de spots en el Asistente Rápido para habilitar esta sección.
+                  Aún no hay tandas publicitarias creadas. Crea una en la sección <strong>Publicidad</strong> para habilitar esta sección.
                 </div>
               )}
 

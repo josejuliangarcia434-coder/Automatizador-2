@@ -30,7 +30,6 @@ import { createSeedWorkspaceData } from '../data/seedData';
 import {
   AdPod,
   DayTemplate,
-  DEFAULT_MEDIA_CATEGORIES,
   MediaItem,
   Playlist,
   ScheduleBlock,
@@ -41,7 +40,11 @@ import {
 import { generateScheduleRange } from '../utils/autoScheduler';
 import { buildUnifiedCatholicTemplate } from '../utils/catholicSchedulePreset';
 import { inspectAndMeasureDailyMedia } from '../utils/localMediaScanner';
-import { getItemCategoryLabel } from '../utils/mediaCategories';
+import {
+  findCanonicalCategory,
+  getItemCategoryLabel,
+  normalizeCategoryKey,
+} from '../utils/mediaCategories';
 import { loadLocalBroadcastPrefs } from '../utils/operatorPrefs';
 import {
   addDaysToDateKey,
@@ -61,7 +64,6 @@ import {
 
 const LOCAL_STORAGE_KEY = 'canalflow_vmix_local_workspace_v1';
 const VMIX_CONFIG_LOCAL_CACHE_KEY = 'canalflow_vmix_config_local_v1';
-const BASE_CATEGORY_NAMES = DEFAULT_MEDIA_CATEGORIES.map((c) => c.name);
 
 function safeClampInt(val: unknown, min: number, max: number, fallback: number): number {
   const n = Number(val);
@@ -167,8 +169,8 @@ function cleanCategories(raw: unknown): string[] {
       if (typeof v !== 'string') return;
       const trimmed = v.trim().slice(0, 60);
       if (!trimmed) return;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) return;
+      const key = normalizeCategoryKey(trimmed);
+      if (!key || seen.has(key)) return;
       seen.add(key);
       out.push(trimmed);
     });
@@ -182,12 +184,11 @@ function mergeCategories(custom?: unknown, items?: MediaItem[]): string[] {
   const push = (val: string) => {
     const trimmed = val.trim().slice(0, 60);
     if (!trimmed) return;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) return;
+    const key = normalizeCategoryKey(trimmed);
+    if (!key || seen.has(key)) return;
     seen.add(key);
     out.push(trimmed);
   };
-  BASE_CATEGORY_NAMES.forEach(push);
   if (Array.isArray(custom)) {
     custom.forEach((v) => {
       if (typeof v === 'string') push(v);
@@ -254,9 +255,7 @@ function loadLocalSnapshot(): LocalWorkspaceSnapshot {
           : [];
         return {
           ...parsed,
-          mediaCategories: Array.isArray(parsed.mediaCategories)
-            ? cleanCategories(parsed.mediaCategories)
-            : [...BASE_CATEGORY_NAMES],
+          mediaCategories: mergeCategories(parsed.mediaCategories, parsed.mediaItems),
           scheduleDays,
           vmixConfig: normalizeVmixConfig(
             cachedVmix ? { ...parsed.vmixConfig, ...cachedVmix } : parsed.vmixConfig,
@@ -271,7 +270,7 @@ function loadLocalSnapshot(): LocalWorkspaceSnapshot {
   const baseVmix = createEmptyVmixConfig();
   return {
     stationName: 'Mi Canal TV · Señal Principal',
-    mediaCategories: [...BASE_CATEGORY_NAMES],
+    mediaCategories: [],
     mediaItems: [],
     seriesList: [],
     playlists: [],
@@ -302,7 +301,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
   const [mediaCategories, setMediaCategories] = useState<string[]>(
     Array.isArray(initialLocal.current.mediaCategories)
       ? cleanCategories(initialLocal.current.mediaCategories)
-      : [...BASE_CATEGORY_NAMES]
+      : []
   );
   const [mediaItems, setMediaItems] = useState<MediaItem[]>(initialLocal.current.mediaItems);
   const [seriesList, setSeriesList] = useState<Series[]>(initialLocal.current.seriesList);
@@ -368,14 +367,14 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
         handleFirestoreError(err, OperationType.GET, `users/${uid}`);
       }
 
-      let cloudCustomCategories: string[] = [...BASE_CATEGORY_NAMES];
+      let cloudCustomCategories: string[] = [];
       if (!userSnap.exists()) {
         try {
           await setDoc(userDocRef, {
             uid,
             displayName: (displayName || 'Operador').slice(0, 100),
             stationName: 'Mi Canal TV · Señal Principal',
-            mediaCategories: BASE_CATEGORY_NAMES,
+            mediaCategories: [],
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -595,7 +594,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
         setScheduleDays(seed.scheduleDays);
         setVmixConfig(seed.vmixConfig);
       } else {
-        setMediaCategories(cleanCategories(cloudCustomCategories));
+        setMediaCategories(mergeCategories(cloudCustomCategories, cloudMedia));
         setMediaItems(cloudMedia);
         setSeriesList(cloudSeries);
         setPlaylists(cloudPlaylists);
@@ -950,11 +949,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
     setUser(null);
     const local = loadLocalSnapshot();
     setStationName(local.stationName);
-    setMediaCategories(
-      Array.isArray(local.mediaCategories)
-        ? cleanCategories(local.mediaCategories)
-        : [...BASE_CATEGORY_NAMES]
-    );
+    setMediaCategories(mergeCategories(local.mediaCategories, local.mediaItems));
     setMediaItems(local.mediaItems);
     setSeriesList(local.seriesList);
     setPlaylists(local.playlists);
@@ -972,11 +967,11 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
     setAdPods([]);
     setDayTemplates([]);
     setScheduleDays([]);
-    setMediaCategories([...BASE_CATEGORY_NAMES]);
+    setMediaCategories([]);
     try {
       const emptyPayload: LocalWorkspaceSnapshot = {
         stationName,
-        mediaCategories: [...BASE_CATEGORY_NAMES],
+        mediaCategories: [],
         mediaItems: [],
         seriesList: [],
         playlists: [],
@@ -1040,9 +1035,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
 
   const saveMediaCategoriesList = useCallback(
     async (nextCategories: string[]) => {
-      const cleaned = Array.from(
-        new Set(nextCategories.map((c) => c.trim().slice(0, 60)).filter(Boolean))
-      ).slice(0, 40);
+      const cleaned = cleanCategories(nextCategories);
       setMediaCategories(cleaned);
       if (isCloudActive && user) {
         try {
@@ -1062,7 +1055,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
     async (categoryName: string) => {
       const trimmed = categoryName.trim().slice(0, 60);
       if (!trimmed) return;
-      if (mediaCategories.some((c) => c.toLowerCase() === trimmed.toLowerCase())) return;
+      if (findCanonicalCategory(trimmed, mediaCategories)) return;
       await saveMediaCategoriesList([...mediaCategories, trimmed]);
     },
     [mediaCategories, saveMediaCategoriesList]
@@ -1197,10 +1190,12 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
       categoryName: string,
       options?: { mode?: 'reassign' | 'delete_items'; targetCategory?: string }
     ) => {
-      const targetLower = categoryName.trim().toLowerCase();
-      const remainingCats = mediaCategories.filter((c) => c.trim().toLowerCase() !== targetLower);
+      const targetKey = normalizeCategoryKey(categoryName);
+      const remainingCats = mediaCategories.filter(
+        (c) => normalizeCategoryKey(c) !== targetKey
+      );
       const affectedItems = mediaItems.filter(
-        (m) => getItemCategoryLabel(m).trim().toLowerCase() === targetLower
+        (m) => normalizeCategoryKey(getItemCategoryLabel(m)) === targetKey
       );
 
       await saveMediaCategoriesList(remainingCats);
@@ -1244,12 +1239,15 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
   // Media CRUD
   const saveMediaItem = useCallback(
     async (item: MediaItem, isNew: boolean) => {
-      const cleanLabel = (item.categoryLabel || '').trim().slice(0, 60);
+      const rawLabel = (item.categoryLabel || '').trim().slice(0, 60);
+      const canonicalLabel = rawLabel
+        ? findCanonicalCategory(rawLabel, mediaCategories) || rawLabel
+        : '';
       const normalized: MediaItem = {
         ...item,
         ownerId: activeOwnerId,
         title: item.title.trim().slice(0, 120),
-        categoryLabel: cleanLabel,
+        categoryLabel: canonicalLabel,
         filePath: item.filePath.trim().slice(0, 300),
         vmixInputName: item.vmixInputName.trim().slice(0, 100),
         durationSec: Math.max(1, Math.min(86400, Math.round(item.durationSec))),
@@ -1261,8 +1259,8 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
         isNew ? [normalized, ...prev] : prev.map((m) => (m.id === normalized.id ? normalized : m))
       );
 
-      if (cleanLabel && !mediaCategories.some((c) => c.toLowerCase() === cleanLabel.toLowerCase())) {
-        void addMediaCategory(cleanLabel);
+      if (canonicalLabel && !findCanonicalCategory(canonicalLabel, mediaCategories)) {
+        void addMediaCategory(canonicalLabel);
       }
 
       if (isCloudActive && user) {
@@ -2505,6 +2503,7 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
       const resolvedAll: MediaItem[] = [];
       const brandNew: MediaItem[] = [];
 
+      const batchCats = [...mediaCategories];
       for (const raw of incomingItems) {
         const key = raw.filePath.trim().toLowerCase();
         const existing = existingByPath.get(key);
@@ -2512,11 +2511,19 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
           resolvedAll.push(existing);
           continue;
         }
+        const rawLabel = (raw.categoryLabel || '').trim().slice(0, 60);
+        const canonicalExisting = rawLabel
+          ? findCanonicalCategory(rawLabel, batchCats)
+          : undefined;
+        const resolvedLabel = canonicalExisting || rawLabel;
+        if (resolvedLabel && !canonicalExisting) {
+          batchCats.push(resolvedLabel);
+        }
         const normalized: MediaItem = {
           ...raw,
           ownerId: activeOwnerId,
           title: raw.title.trim().slice(0, 120),
-          categoryLabel: (raw.categoryLabel || '').trim().slice(0, 60),
+          categoryLabel: resolvedLabel,
           filePath: raw.filePath.trim().slice(0, 300),
           vmixInputName: raw.vmixInputName.trim().slice(0, 100),
           durationSec: Math.max(1, Math.min(86400, Math.round(raw.durationSec))),
@@ -2531,15 +2538,10 @@ export function useBroadcastStore(options?: { forceCloudMode?: boolean }) {
       if (brandNew.length > 0) {
         setMediaItems((prev) => [...brandNew, ...prev]);
 
-        // Also register any new categoryLabels introduced by the batch import
-        const newLabels = brandNew
-          .map((item) => (item.categoryLabel || '').trim())
-          .filter(
-            (lbl) =>
-              lbl && !mediaCategories.some((c) => c.trim().toLowerCase() === lbl.toLowerCase())
-          );
-        if (newLabels.length > 0) {
-          void saveMediaCategoriesList([...mediaCategories, ...newLabels]);
+        // Also register any truly new categoryLabels preserving first-seen casing
+        const mergedCats = mergeCategories(mediaCategories, brandNew);
+        if (mergedCats.length !== mediaCategories.length) {
+          void saveMediaCategoriesList(mergedCats);
         }
 
         if (isCloudActive && user) {

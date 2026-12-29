@@ -1394,11 +1394,6 @@ export const MobileStudioView: React.FC<MobileStudioViewProps> = ({
             onImportFolderMedia={wrappedSaveMediaBatch}
             onSavePlaylist={wrappedSavePlaylist}
             onSaveAdPod={wrappedSaveAdPod}
-            onApplyCatholicPreset={async (daysCount, options) => {
-              const res = await store.applyCatholicPreset(daysCount, options);
-              void notifyPcWorkspaceChanged('Plantilla regular unificada aplicada', true);
-              return res;
-            }}
           />
         )}
 

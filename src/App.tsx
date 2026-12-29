@@ -634,7 +634,7 @@ function BroadcastWorkspace() {
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-7 space-y-5">
+        <main className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-4 lg:p-5 space-y-4">
           {/* Local-First / Optional Cloud Status Strip */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[#101218] border border-white/[0.07] rounded-lg text-xs">
             <div className="flex items-center gap-2.5 text-slate-300">
@@ -761,7 +761,6 @@ function BroadcastWorkspace() {
               onImportFolderMedia={store.saveMediaItemsBatch}
               onSavePlaylist={store.savePlaylist}
               onSaveAdPod={store.saveAdPod}
-              onApplyCatholicPreset={store.applyCatholicPreset}
             />
           )}
 
