@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -40,12 +43,27 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run dist:win
 
-      - name: Upload Windows installers artifact
-        uses: actions/upload-artifact@v4
+      - name: Update rolling release tag
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f latest
+          git push -f origin latest
+
+      - name: Publish Windows installers to GitHub Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: CanalFlow-vMix-Windows
-          path: |
+          tag_name: latest
+          name: "CanalFlow vMix Windows (Última versión)"
+          body: |
+            Compilación automática de CanalFlow vMix para Windows (instalador y versión portable).
+            - Build #${{ github.run_number }}
+            - Commit: ${{ github.sha }}
+          make_latest: "true"
+          prerelease: false
+          draft: false
+          files: |
             desktop/release/*.exe
             desktop/release/*.blockmap
-          if-no-files-found: error
-          retention-days: 30
+          fail_on_unmatched_files: true

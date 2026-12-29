@@ -227,10 +227,11 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
   const templateFileInputRef = useRef<HTMLInputElement | null>(null);
   const inDesktop = isElectronDesktop();
 
-  // Manual slot inline feedback & focus lock (prevents row jumping while typing times)
+  // Manual slot inline feedback & focus lock (delays auto-sort briefly while typing times)
   const [focusedSlotTimeId, setFocusedSlotTimeId] = useState<string | null>(null);
   const [slotOrderIds, setSlotOrderIds] = useState<string[]>([]);
   const [slotError, setSlotError] = useState<string | null>(null);
+  const sortDebounceRef = useRef<number | null>(null);
   const slotAdPod = adPods[0]?.id || '';
   const slotAdInterval = 15;
   const slotSpotsPerBreak = 0;
@@ -300,25 +301,31 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     setWinError(null);
   }, [selectedTpl?.id]);
 
-  // Keep slot order synced when slots are added/removed, without jumping while editing a time input
+  // Keep slot order automatically sorted by startTime whenever slots change or editing finishes
   useEffect(() => {
     if (!selectedTpl) {
       setSlotOrderIds([]);
       return;
     }
     if (focusedSlotTimeId) return;
+    const sortedIds = [...selectedTpl.slots]
+      .sort((a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime))
+      .map((s) => s.id);
     setSlotOrderIds((prev) => {
-      const ids = new Set(selectedTpl.slots.map((s) => s.id));
-      const kept = prev.filter((id) => ids.has(id));
-      const keptSet = new Set(kept);
-      const added = selectedTpl.slots
-        .filter((s) => !keptSet.has(s.id))
-        .sort((a, b) => a.startTime.localeCompare(b.startTime))
-        .map((s) => s.id);
-      if (kept.length === prev.length && added.length === 0) return prev;
-      return [...kept, ...added];
+      if (prev.length === sortedIds.length && prev.every((id, i) => id === sortedIds[i])) {
+        return prev;
+      }
+      return sortedIds;
     });
   }, [selectedTpl?.slots, focusedSlotTimeId]);
+
+  useEffect(() => {
+    return () => {
+      if (sortDebounceRef.current !== null) {
+        window.clearTimeout(sortDebounceRef.current);
+      }
+    };
+  }, []);
 
   // Keep default adPod selectors valid when pods are created/deleted
   useEffect(() => {
@@ -861,9 +868,15 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
     await onDeleteTemplate(tplId);
   };
 
+  const sortSlotsChronologically = (slots: TemplateSlot[]) =>
+    [...slots].sort((a, b) => timecodeToSeconds(a.startTime) - timecodeToSeconds(b.startTime));
+
   const handleUpdateSlotInline = async (
     slotId: string,
-    patch: Partial<Pick<TemplateSlot, 'startTime' | 'endTime' | 'isFixedTime'>>
+    patch: Partial<
+      Pick<TemplateSlot, 'startTime' | 'endTime' | 'isFixedTime' | 'adBreakIntervalMin' | 'adPodId'>
+    >,
+    options?: { autoSortNow?: boolean }
   ) => {
     if (!selectedTpl) return;
     setSlotError(null);
@@ -877,14 +890,36 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
         startTime: nextStart || s.startTime,
         endTime: nextEnd,
         isFixedTime: patch.isFixedTime !== undefined ? patch.isFixedTime : s.isFixedTime,
+        ...(patch.adBreakIntervalMin !== undefined
+          ? { adBreakIntervalMin: patch.adBreakIntervalMin }
+          : {}),
+        ...(patch.adPodId !== undefined ? { adPodId: patch.adPodId } : {}),
       };
     });
-    await onSaveTemplate({ ...selectedTpl, slots: updatedSlots }, false);
+    const sorted = sortSlotsChronologically(updatedSlots);
+    if (patch.startTime !== undefined && !options?.autoSortNow) {
+      if (sortDebounceRef.current !== null) {
+        window.clearTimeout(sortDebounceRef.current);
+      }
+      sortDebounceRef.current = window.setTimeout(() => {
+        setFocusedSlotTimeId(null);
+        setSlotOrderIds(sorted.map((s) => s.id));
+        sortDebounceRef.current = null;
+      }, 650);
+    } else if (patch.startTime !== undefined || options?.autoSortNow) {
+      if (sortDebounceRef.current !== null) {
+        window.clearTimeout(sortDebounceRef.current);
+        sortDebounceRef.current = null;
+      }
+      setFocusedSlotTimeId(null);
+      setSlotOrderIds(sorted.map((s) => s.id));
+    }
+    await onSaveTemplate({ ...selectedTpl, slots: sorted }, false);
   };
 
   const handleSortSlotsByTime = async () => {
     if (!selectedTpl) return;
-    const sorted = [...selectedTpl.slots].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const sorted = sortSlotsChronologically(selectedTpl.slots);
     setSlotOrderIds(sorted.map((s) => s.id));
     await onSaveTemplate({ ...selectedTpl, slots: sorted }, false);
   };
@@ -2248,7 +2283,7 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
               <span>
                 <strong className="text-slate-200">{selectedTpl.slots.length}</strong>{' '}
-                {selectedTpl.slots.length === 1 ? 'bloque' : 'bloques'} · Edita la hora de inicio, fin y modo directamente en cada fila.
+                {selectedTpl.slots.length === 1 ? 'bloque' : 'bloques'} · Edita la hora o las pausas directo en cada fila; se reordena automáticamente según su horario.
               </span>
               {selectedTpl.slots.length > 1 && (
                 <button
@@ -2396,7 +2431,19 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                                   aria-label="Hora de inicio"
                                   value={slot.startTime.slice(0, 5)}
                                   onFocus={() => setFocusedSlotTimeId(slot.id)}
-                                  onBlur={() => setFocusedSlotTimeId(null)}
+                                  onBlur={() => {
+                                    if (sortDebounceRef.current !== null) {
+                                      window.clearTimeout(sortDebounceRef.current);
+                                      sortDebounceRef.current = null;
+                                    }
+                                    setFocusedSlotTimeId(null);
+                                    void handleSortSlotsByTime();
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
                                   onChange={(e) =>
                                     void handleUpdateSlotInline(slot.id, {
                                       startTime: e.target.value,
@@ -2503,21 +2550,71 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                                 })}
                               </div>
                             </td>
-                            <td className="py-2.5 px-3 font-mono text-[11px]">
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleSlotAds(slot)}
-                                title="Clic para cambiar entre Sin pausas y Con pausas"
-                                className={`px-2 py-0.5 rounded border transition-colors ${
-                                  slot.adBreakIntervalMin > 0
-                                    ? 'bg-amber-950/40 border-amber-600/50 text-amber-300 hover:bg-amber-900/50'
-                                    : 'bg-emerald-950/30 border-emerald-700/50 text-emerald-300 hover:bg-emerald-900/40'
-                                }`}
-                              >
-                                {slot.adBreakIntervalMin > 0
-                                  ? `Con pausas · ${slot.adBreakIntervalMin}m`
-                                  : 'Sin pausas'}
-                              </button>
+                            <td className="py-2 px-2 font-mono text-[11px]">
+                              {slot.adBreakIntervalMin > 0 ? (
+                                <div className="flex flex-col gap-1">
+                                  <div className="flex items-center gap-1 flex-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleToggleSlotAds(slot)}
+                                      title="Clic para quitar pausas comerciales"
+                                      className="px-1.5 py-0.5 rounded border bg-amber-950/40 border-amber-600/50 text-amber-300 hover:bg-amber-900/50 transition-colors whitespace-nowrap"
+                                    >
+                                      Con pausas
+                                    </button>
+                                    <div
+                                      className="inline-flex items-center gap-0.5 text-[10px] text-slate-400"
+                                      title="Cada cuántos minutos insertar una pausa comercial"
+                                    >
+                                      <span>c/</span>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={180}
+                                        list="canalflow-ad-intervals"
+                                        value={slot.adBreakIntervalMin}
+                                        aria-label="Minutos entre pausas comerciales"
+                                        onChange={(e) => {
+                                          const raw = Math.round(Number(e.target.value));
+                                          if (!Number.isFinite(raw) || raw < 1) return;
+                                          void handleUpdateSlotInline(slot.id, {
+                                            adBreakIntervalMin: Math.min(180, raw),
+                                          });
+                                        }}
+                                        className="w-11 bg-[#0B0F17] border border-amber-600/40 focus:border-amber-400 rounded px-1 py-0.5 text-[11px] font-mono text-amber-200 text-center"
+                                      />
+                                      <span>min</span>
+                                    </div>
+                                  </div>
+                                  {adPods.length > 1 && (
+                                    <select
+                                      aria-label="Tanda publicitaria"
+                                      value={slot.adPodId || adPods[0]?.id || ''}
+                                      onChange={(e) =>
+                                        void handleUpdateSlotInline(slot.id, {
+                                          adPodId: e.target.value,
+                                        })
+                                      }
+                                      className="bg-[#0B0F17] border border-slate-700 rounded px-1 py-0.5 text-[10px] text-slate-200 max-w-[140px] truncate"
+                                    >
+                                      {adPods.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleSlotAds(slot)}
+                                  title="Clic para activar pausas comerciales y elegir cada cuántos minutos"
+                                  className="px-2 py-0.5 rounded border bg-emerald-950/30 border-emerald-700/50 text-emerald-300 hover:bg-emerald-900/40 transition-colors whitespace-nowrap"
+                                >
+                                  Sin pausas
+                                </button>
+                              )}
                             </td>
                             <td className="py-2.5 px-3 text-right whitespace-nowrap">
                               <button
@@ -2795,6 +2892,17 @@ export const AutoSchedulerView: React.FC<AutoSchedulerViewProps> = ({
                   )}
                 </tbody>
               </table>
+              <datalist id="canalflow-ad-intervals">
+                <option value="5" />
+                <option value="10" />
+                <option value="15" />
+                <option value="20" />
+                <option value="25" />
+                <option value="30" />
+                <option value="45" />
+                <option value="60" />
+                <option value="90" />
+              </datalist>
             </div>
 
             {/* Separate Advertising Windows Panel */}
